@@ -450,7 +450,7 @@ ${postData.disclaimer}
         <div className="results-nav-left">
           <div className="results-nav-brand">
             <div className="results-brand-orb">
-              <Sparkles size={18} color="#2DD4BF" />
+              <img className="brand-logo-img" src="/mediscan-logo.png" alt="MediScan AI" />
             </div>
             <div>
               <div className="results-brand-title">

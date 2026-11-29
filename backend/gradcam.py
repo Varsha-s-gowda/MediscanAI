@@ -6,174 +6,275 @@ import torch.nn.functional as F
 from PIL import Image
 import base64
 from io import BytesIO
-from typing import Tuple, Optional, Union
+from typing import Tuple, Optional, Union, Callable
 import os
 import time
 import logging
+import threading
 
 logger = logging.getLogger(__name__)
 
+# A Grad-CAM map is a spatial explanation. It should only be shown when the
+# model's decision is clear enough for that explanation to be meaningful.
+# Below this confidence the class scores are close and a saliency map would
+# imply spatial certainty that the model does not have.
+MIN_EXPLANATION_CONFIDENCE = 60.0
+
+
+def _last_conv2d(module: nn.Module) -> Optional[nn.Module]:
+    """Returns the last Conv2d module inside ``module`` (searching backwards)."""
+    for submodule in reversed(list(module.modules())):
+        if isinstance(submodule, nn.Conv2d):
+            return submodule
+    return None
+
+
 def find_target_layer(model: nn.Module) -> nn.Module:
     """
-    Automatically discovers the most appropriate final convolutional or feature 
-    normalization layer in any PyTorch vision model.
+    Automatically discovers the most appropriate final spatial feature layer in
+    a PyTorch vision model.
+
+    The target is the feature map that is actually consumed by the classifier,
+    not an arbitrary earlier convolution:
+
+    * DenseNet-121: ``features.norm5`` (the terminal feature-normalisation layer
+      whose output is passed to the classifier).
+    * EfficientNet / MobileNet / VGG: the final ``features`` block (conv + norm +
+      activation), so the captured map is the complete final feature map.
+    * ResNet: the final residual block in ``layer4``.
     """
     if model is None:
         raise ValueError("Model is None; cannot locate target layer.")
 
-    # 1. DenseNet / EfficientNet with backbone
-    if hasattr(model, "backbone"):
-        bb = model.backbone
-        if hasattr(bb, "features"):
-            if hasattr(bb.features, "denseblock4"):
-                # DenseNet121: last denselayer in denseblock4 or norm5
-                if hasattr(bb.features.denseblock4, "denselayer16"):
-                    return bb.features.denseblock4.denselayer16.conv2
-                return bb.features.denseblock4
-            elif isinstance(bb.features, (nn.Sequential, list)) and len(bb.features) > 0:
-                # EfficientNet: last stage
-                last_stage = bb.features[-1]
-                if isinstance(last_stage, (nn.Sequential, list)) and len(last_stage) > 0:
-                    return last_stage[0]
-                return last_stage
-            return bb.features
+    # 1. DenseNet / EfficientNet / MobileNet wrappers that expose a backbone.
+    backbone = getattr(model, "backbone", None)
+    if backbone is not None:
+        features = getattr(backbone, "features", None)
+        if features is not None:
+            # DenseNet-121: the classifier consumes the output of norm5.
+            norm5 = getattr(features, "norm5", None)
+            if norm5 is not None:
+                return norm5
 
-    # 2. ResNet architectures (ResNet-18, ResNet-50, etc.)
-    if hasattr(model, "layer4"):
-        last_block = model.layer4[-1]
-        if hasattr(last_block, "conv3"):
-            return last_block.conv3
-        elif hasattr(last_block, "conv2"):
-            return last_block.conv2
-        return last_block
+            # DenseNet fallback: final dense block.
+            denseblock4 = getattr(features, "denseblock4", None)
+            if denseblock4 is not None:
+                return _last_conv2d(denseblock4) or denseblock4
 
-    # 3. MobileNet / VGG features
-    if hasattr(model, "features"):
-        if isinstance(model.features, nn.Sequential) and len(model.features) > 0:
-            return model.features[-1]
-        return model.features
+            # EfficientNet / MobileNet / VGG: final feature block.
+            if isinstance(features, nn.Sequential) and len(features) > 0:
+                return features[-1]
+            return features
 
-    # 4. Reverse search for the last Conv2d or BatchNorm2d layer
-    for name, module in reversed(list(model.named_modules())):
-        if isinstance(module, (nn.Conv2d, nn.BatchNorm2d)):
-            return module
+    # 2. ResNet architectures (ResNet-18, ResNet-50, etc.).
+    layer4 = getattr(model, "layer4", None)
+    if layer4 is not None and len(layer4) > 0:
+        return layer4[-1]
+
+    # 3. MobileNet / VGG features exposed directly on the model.
+    features = getattr(model, "features", None)
+    if features is not None:
+        if isinstance(features, nn.Sequential) and len(features) > 0:
+            return features[-1]
+        return features
+
+    # 4. Last resort: the final convolution in the model.
+    last_conv = _last_conv2d(model)
+    if last_conv is not None:
+        return last_conv
 
     raise ValueError("Could not automatically locate a convolutional target layer in the model.")
 
 
 class GradCAM:
     """
-    Refined, clinically targeted Grad-CAM engine with automatic layer discovery,
-    robust gradient targeting, feature-map contrast enhancement, and background suppression.
+    Grad-CAM implementation for the final spatial feature layer of a vision model.
+
+    The implementation follows the original Grad-CAM formulation:
+
+        alpha_c = (1 / Z) * sum_{i,j} dY^c / dA^k_{ij}
+        L^c     = ReLU( sum_k alpha_c * A^k )
+
+    where ``Y^c`` is the model's score for the requested class. Activations are
+    captured from the exact forward pass that produced the prediction and
+    gradients are captured from the same graph, so the map always belongs to the
+    correct model instance and input image.
+
+    Class-index convention for single-logit binary models: index ``0`` is the
+    negative class and index ``1`` is the positive class. The score for the
+    negative class is ``-logit`` (equivalently the gradient direction that
+    increases the negative-class probability).
     """
-    def __init__(self, model: nn.Module, target_layer: Optional[nn.Module] = None):
+
+    def __init__(
+        self,
+        model: nn.Module,
+        target_layer: Optional[nn.Module] = None,
+        activation: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
+    ):
         self.model = model
-        if target_layer is None:
-            self.target_layer = find_target_layer(model)
-        else:
-            self.target_layer = target_layer
-            
+        self.target_layer = target_layer if target_layer is not None else find_target_layer(model)
+        # Some architectures (notably DenseNet) apply their final ReLU as a
+        # functional operation *outside* the hooked module. Passing ``torch.relu``
+        # here makes the captured activations match the feature map the
+        # classifier actually receives.
+        self.activation = activation
         self.gradients = None
         self.activations = None
+        self._forward_handle = None
+        self._backward_handle = None
+        # The engine is shared across requests. Serialising generation prevents
+        # one request's hooks/activations from being overwritten mid-pass by
+        # another, which would attach the wrong map to an image.
+        self._lock = threading.Lock()
 
-    def save_activation(self, module, input, output):
-        self.activations = output.detach()
+    def _save_activation(self, module, inputs, output):
+        """Captures the feature map produced by the target layer."""
+        if isinstance(output, (tuple, list)):
+            output = output[0]
+        if not isinstance(output, torch.Tensor):
+            return
 
-    def save_gradient(self, module, grad_input, grad_output):
-        if grad_output is not None and len(grad_output) > 0 and grad_output[0] is not None:
-            self.gradients = grad_output[0].detach()
+        # Clone so later in-place operations (e.g. DenseNet's final ReLU) cannot
+        # mutate the map after it has been captured.
+        self.activations = output.detach().clone()
+
+        # Register the gradient hook on the tensor produced by this exact
+        # forward pass. Tensor hooks are more reliable than module backward
+        # hooks for models that use in-place activations.
+        self._backward_handle = output.register_hook(self._save_gradient)
+
+    def _save_gradient(self, grad):
+        if grad is not None:
+            self.gradients = grad.detach().clone()
+
+    @staticmethod
+    def _class_score(output: torch.Tensor, class_idx: int) -> torch.Tensor:
+        """
+        Returns the scalar model score whose gradient defines the target class.
+
+        For multi-class / multi-label outputs this is the requested logit. For a
+        single-logit binary output, class 0 targets the negative class and class
+        1 targets the positive class.
+        """
+        if output.dim() == 1:
+            if output.numel() == 1:
+                return output[0] if class_idx > 0 else -output[0]
+            safe_idx = min(max(0, class_idx), output.numel() - 1)
+            return output[safe_idx]
+
+        if output.dim() == 2:
+            if output.shape[1] == 1:
+                return output[0, 0] if class_idx > 0 else -output[0, 0]
+            safe_idx = min(max(0, class_idx), output.shape[1] - 1)
+            return output[0, safe_idx]
+
+        flat = output.reshape(output.shape[0], -1)[0]
+        safe_idx = min(max(0, class_idx), flat.numel() - 1)
+        return flat[safe_idx]
 
     def generate_heatmap(self, input_tensor: torch.Tensor, class_idx: int = 0) -> np.ndarray:
+        """Thread-safe entry point for Grad-CAM generation."""
+        with self._lock:
+            return self._generate_heatmap_locked(input_tensor, class_idx)
+
+    def _generate_heatmap_locked(self, input_tensor: torch.Tensor, class_idx: int = 0) -> np.ndarray:
         """
-        Generates a high-fidelity, clinically localized Grad-CAM heatmap for the specified class index.
+        Generates a Grad-CAM heatmap for ``class_idx`` on ``input_tensor``.
+
+        The model is placed in evaluation mode, but gradients are explicitly
+        enabled so callers that happen to be inside ``torch.no_grad()`` still get
+        a valid explanation. The returned array is a normalised ``[0, 1]`` map at
+        the target layer's spatial resolution.
         """
+        if input_tensor is None or input_tensor.dim() != 4:
+            raise ValueError("Grad-CAM expects a 4-D input tensor [batch, channels, height, width].")
+
+        if self.target_layer is None:
+            self.target_layer = find_target_layer(self.model)
+
+        # Empty maps use a minimal shape; consumers resize the map to the image
+        # size, so the exact blank resolution is not meaningful.
+        blank_heatmap = np.zeros((1, 1), dtype=np.float32)
+        was_training = self.model.training
         self.model.eval()
         self.gradients = None
         self.activations = None
 
-        # Verify target layer
-        target = self.target_layer
-        if target is None:
-            target = find_target_layer(self.model)
-            self.target_layer = target
-
-        # Register forward and backward hooks dynamically
-        f_hook = target.register_forward_hook(self.save_activation)
-        b_hook = target.register_full_backward_hook(self.save_gradient)
+        # Remove any stale hooks from a previous interrupted call.
+        self._remove_hooks()
+        self._forward_handle = self.target_layer.register_forward_hook(self._save_activation)
 
         try:
-            # Ensure input requires gradient
-            if not input_tensor.requires_grad:
-                input_tensor = input_tensor.clone().detach().requires_grad_(True)
-
-            self.model.zero_grad()
-            output = self.model(input_tensor)
-
-            # Determine loss scalar based on output dimension
-            if output.dim() == 1:
-                loss = output[0]
-            elif output.dim() == 2:
-                if output.shape[1] == 1:
-                    # Single-output binary classifier (e.g. sigmoid CT stone logit)
-                    loss = output[0, 0] if class_idx == 0 or class_idx == 1 else -output[0, 0]
-                else:
-                    safe_idx = min(max(0, class_idx), output.shape[1] - 1)
-                    loss = output[0, safe_idx]
-            else:
-                loss = output.view(-1)[class_idx]
-
-            loss.backward(retain_graph=False)
+            # Build a fresh leaf tensor so autograd always records the graph,
+            # even if the caller passed a no-grad/inference-mode tensor.
+            with torch.inference_mode(False), torch.enable_grad():
+                cam_input = input_tensor.detach().clone().requires_grad_(True)
+                self.model.zero_grad(set_to_none=True)
+                output = self.model(cam_input)
+                score = self._class_score(output, class_idx)
+                score.backward()
 
             if self.gradients is None or self.activations is None:
-                logger.warning("Grad-CAM hooks did not capture gradients or activations; returning blank heatmap.")
-                return np.zeros((input_tensor.shape[-2], input_tensor.shape[-1]), dtype=np.float32)
+                logger.warning(
+                    "Grad-CAM hooks did not capture gradients or activations; returning blank heatmap."
+                )
+                return blank_heatmap
 
-            gradients = self.gradients[0]     # [C, H, W]
-            activations = self.activations[0] # [C, H, W]
+            gradients = self.gradients
+            activations = self.activations
+            if gradients.dim() == 4:
+                gradients = gradients[0]
+            if activations.dim() == 4:
+                activations = activations[0]
 
-            # Global average pooling over spatial dimensions
-            weights = torch.mean(gradients, dim=(1, 2), keepdim=True) # [C, 1, 1]
+            if gradients.shape != activations.shape:
+                logger.warning(
+                    "Grad-CAM gradient/activation shape mismatch (%s vs %s); returning blank heatmap.",
+                    tuple(gradients.shape), tuple(activations.shape)
+                )
+                return blank_heatmap
 
-            # Weighted linear combination of activation maps
-            cam = torch.sum(weights * activations, dim=0) # [H, W]
+            # Match the feature map that the classifier actually consumes when
+            # the model applies its final activation outside the hooked module.
+            if self.activation is not None:
+                activations = self.activation(activations)
 
-            # Rectify with ReLU to retain only positively contributing features
-            cam = torch.clamp(cam, min=0)
+            # Channel weights: spatially averaged gradient for each channel.
+            weights = gradients.mean(dim=(1, 2), keepdim=True)  # [C, 1, 1]
 
-            cam_np = cam.cpu().numpy().astype(np.float32)
+            # Weighted combination of the corresponding feature maps.
+            cam = (weights * activations).sum(dim=0)            # [H, W]
+            cam = torch.relu(cam)
 
-            # Handle completely dark/zero activations gracefully
-            if np.all(cam_np <= 0) or np.isnan(cam_np).all():
-                return np.zeros((input_tensor.shape[-2], input_tensor.shape[-1]), dtype=np.float32)
+            cam_np = cam.detach().cpu().numpy().astype(np.float32)
+            cam_np = np.nan_to_num(cam_np, nan=0.0, posinf=0.0, neginf=0.0)
 
-            # Normalize to [0, 1] with robust scaling
-            min_val = np.min(cam_np)
-            max_val = np.max(cam_np)
-            if max_val - min_val > 1e-7:
-                cam_np = (cam_np - min_val) / (max_val - min_val)
-            else:
-                return np.zeros((input_tensor.shape[-2], input_tensor.shape[-1]), dtype=np.float32)
+            max_val = float(cam_np.max())
+            if max_val <= 1e-8:
+                return blank_heatmap
 
-            # Clinical refinement: Contrast power curve & soft background thresholding
-            # This suppresses broad, diffuse background glow while sharpening focal diagnostic targets (lesions, caries, stones)
-            cam_np = np.power(cam_np, 1.5)
-            
-            # Smoothly attenuate weak ambient activations (< 0.12)
-            bg_threshold = 0.12
-            cam_np = np.where(
-                cam_np < bg_threshold,
-                0.0,
-                (cam_np - bg_threshold) / (1.0 - bg_threshold)
-            )
-
-            return cam_np.astype(np.float32)
+            # Standard Grad-CAM normalisation: scale the rectified map by its
+            # maximum. No power curve or artificial background cutoff is applied,
+            # because those operations change where the map says the model looked.
+            cam_np = cam_np / max_val
+            return np.clip(cam_np, 0.0, 1.0).astype(np.float32)
 
         except Exception as e:
             logger.error(f"Grad-CAM generation error: {e}")
-            return np.zeros((input_tensor.shape[-2], input_tensor.shape[-1]), dtype=np.float32)
+            return blank_heatmap
         finally:
-            f_hook.remove()
-            b_hook.remove()
+            self._remove_hooks()
+            if was_training:
+                self.model.train(was_training)
+
+    def _remove_hooks(self):
+        if self._forward_handle is not None:
+            self._forward_handle.remove()
+            self._forward_handle = None
+        if self._backward_handle is not None:
+            self._backward_handle.remove()
+            self._backward_handle = None
 
 
 def overlay_heatmap(

@@ -4,7 +4,7 @@ import json
 import torch
 from PIL import Image
 import threading
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional
 import requests
 import base64
 import io
@@ -20,7 +20,7 @@ from constants import (
     TUBERCULOSIS_STRONG_THRESHOLD,
 )
 from config import MODEL_PATH, CONFIDENCE_THRESHOLD, GEMINI_API_KEY, OPENROUTER_API_KEY, HF_API_KEY, DISABLE_GRADCAM, FORCE_LOCAL_INFERENCE
-from gradcam import GradCAM, overlay_heatmap
+from gradcam import GradCAM, overlay_heatmap, MIN_EXPLANATION_CONFIDENCE
 from logger import get_logger
 
 logger = get_logger("predict")
@@ -127,15 +127,23 @@ class InferenceEngine:
             self._active_chest_classes = list(CHEST_XRAY_ACTIVE_CLASSES)
 
         # Setup model architecture
+        gradcam_activation = None
         if is_legacy_resnet:
             from torchvision.models import resnet50
             import torch.nn as nn
             self.model = resnet50()
             self.model.fc = nn.Linear(self.model.fc.in_features, model_classes)
-            self.target_layer = self.model.layer4[2].conv3
+            # Final residual block: its output is already post-ReLU.
+            self.target_layer = self.model.layer4[-1]
         else:
             self.model = MediScanModel(num_classes=model_classes, freeze_features=False)
-            self.target_layer = self.model.backbone.features.denseblock4.denselayer16.conv2
+            # DenseNet applies its final ReLU outside ``features``. Hooking
+            # norm5 captures the exact feature map passed to the classifier;
+            # applying ReLU to the captured map matches that post-activation
+            # representation. Hooking an inner conv2 (the previous behaviour)
+            # captured pre-BN/pre-ReLU values and produced unreliable maps.
+            self.target_layer = self.model.backbone.features.norm5
+            gradcam_activation = torch.relu
 
         # Load weights
         if os.path.exists(final_path):
@@ -150,7 +158,11 @@ class InferenceEngine:
 
         # Initialize Grad-CAM
         if not DISABLE_GRADCAM:
-            self.grad_cam = GradCAM(self.model, self.target_layer)
+            self.grad_cam = GradCAM(
+                self.model,
+                self.target_layer,
+                activation=gradcam_activation,
+            )
         else:
             logger.info("Skipping Grad-CAM initialization to save memory.")
         
@@ -167,14 +179,118 @@ class InferenceEngine:
             return "Moderate"
         return "High"
 
-    def _generate_gradcam_safe(self, image: Image.Image, disease_name: str) -> Tuple[str, str]:
-        """Safely generates Grad-CAM heatmap and overlay base64 data URL strings."""
-        if DISABLE_GRADCAM:
-            return "", ""
+    @staticmethod
+    def _normalize_class_name(name: str) -> str:
+        """Normalises class labels for robust matching across label variants."""
+        return (
+            str(name)
+            .lower()
+            .replace("-", "")
+            .replace(" ", "")
+            .replace("tuberclosis", "tuberculosis")
+            .replace("turberculosis", "tuberculosis")
+        )
+
+    @staticmethod
+    def _empty_gradcam_metadata(
+        status: str,
+        label: Optional[str] = None,
+        explanation: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Builds a Grad-CAM result payload for cases where no map is shown."""
+        return {
+            "heatmap": "",
+            "heatmap_only": "",
+            "gradcam_available": False,
+            "gradcam_status": status,
+            "gradcam_label": label,
+            "gradcam_explanation": explanation,
+            "gradcam_class": None,
+            "gradcam_confidence": None,
+        }
+
+    def _generate_gradcam_safe(
+        self,
+        image: Image.Image,
+        disease_name: str,
+        confidence: Optional[float] = None,
+        input_tensor: Optional[torch.Tensor] = None,
+        source: str = "local",
+    ) -> Dict[str, Any]:
+        """
+        Class-aware Grad-CAM generation for the reported prediction.
+
+        A heatmap is produced only when all of the following hold:
+
+        * the prediction came from the local model (an external API's decision
+          cannot be explained by a local saliency map);
+        * the reported class is abnormal (a NORMAL result has no lesion to
+          localise);
+        * the prediction confidence reaches ``MIN_EXPLANATION_CONFIDENCE``.
+
+        ``input_tensor`` should be the exact tensor used for inference so the
+        explanation describes the same forward pass. When omitted, the image is
+        preprocessed with the same pipeline.
+        """
         try:
+            confidence_value: Optional[float] = None
+            if confidence is not None:
+                try:
+                    confidence_value = float(confidence)
+                except (TypeError, ValueError):
+                    confidence_value = None
+
+            if DISABLE_GRADCAM:
+                return self._empty_gradcam_metadata(
+                    "disabled",
+                    "Grad-CAM disabled",
+                    "Grad-CAM is disabled in the server configuration, so no spatial explanation is available.",
+                )
+
+            if source != "local":
+                return self._empty_gradcam_metadata(
+                    "not_applicable_api",
+                    "No Grad-CAM for an API-based prediction",
+                    "This prediction was produced by an external vision API. A local Grad-CAM map would explain a "
+                    "different model's features, not the API model's decision, so no heatmap is shown.",
+                )
+
+            norm_disease_name = self._normalize_class_name(disease_name)
+            if norm_disease_name.startswith("normal"):
+                if confidence_value is not None and confidence_value < MIN_EXPLANATION_CONFIDENCE:
+                    return self._empty_gradcam_metadata(
+                        "withheld_low_confidence_normal",
+                        "No Grad-CAM: NORMAL prediction is low-confidence",
+                        f"The model classified this image as NORMAL with {confidence_value:.1f}% confidence, below the "
+                        f"{MIN_EXPLANATION_CONFIDENCE:.0f}% threshold required for a reliable spatial explanation. "
+                        "The result is inconclusive; clinical correlation is recommended.",
+                    )
+                return self._empty_gradcam_metadata(
+                    "not_applicable_normal",
+                    "No Grad-CAM heatmap for a NORMAL prediction",
+                    "The model classified this image as NORMAL. A disease-localisation heatmap is intentionally not "
+                    "shown because there is no predicted abnormality to localise.",
+                )
+
+            if confidence_value is not None and confidence_value < MIN_EXPLANATION_CONFIDENCE:
+                return self._empty_gradcam_metadata(
+                    "withheld_low_confidence",
+                    "Grad-CAM withheld: prediction confidence below explanation threshold",
+                    f"The model predicted '{disease_name}' with {confidence_value:.1f}% confidence, below the "
+                    f"{MIN_EXPLANATION_CONFIDENCE:.0f}% threshold required for a reliable spatial explanation. "
+                    "The finding is inconclusive; interpret with caution.",
+                )
+
             if self.model is None:
                 self._load_local_model()
-            
+
+            if self.grad_cam is None:
+                return self._empty_gradcam_metadata(
+                    "unavailable",
+                    "Grad-CAM unavailable",
+                    "The Grad-CAM engine is not initialised for the local model.",
+                )
+
             mapped_disease = disease_name
             if disease_name == "Pleural Effusion" and "Effusion" in self.classes:
                 mapped_disease = "Effusion"
@@ -182,30 +298,71 @@ class InferenceEngine:
                 mapped_disease = "Edema"
             elif disease_name == "Lung Mass/Nodule" and "Mass" in self.classes:
                 mapped_disease = "Mass"
-            
-            def normalize_name(name):
-                return name.lower().replace("-", "").replace(" ", "").replace("tuberclosis", "tuberculosis").replace("turberculosis", "tuberculosis")
-                
-            norm_classes = [normalize_name(c) for c in self.classes]
-            norm_disease = normalize_name(mapped_disease)
-            
+
+            norm_classes = [self._normalize_class_name(c) for c in self.classes]
+            norm_disease = self._normalize_class_name(mapped_disease)
+
             if norm_disease not in norm_classes:
-                logger.warn(f"Disease '{disease_name}' not in local classes {self.classes}. Skipping Grad-CAM.")
-                return "", ""
-                
+                logger.warning(
+                    f"Disease '{disease_name}' not in local classes {self.classes}. Skipping Grad-CAM."
+                )
+                return self._empty_gradcam_metadata(
+                    "unavailable",
+                    "Grad-CAM unavailable",
+                    f"The reported finding '{disease_name}' is not an output class of the local model, so it cannot "
+                    "be explained by a local saliency map.",
+                )
+
             class_idx = norm_classes.index(norm_disease)
-            
-            # Preprocess
-            tensor = self.preprocessor(image).unsqueeze(0).to(self.device)
-            tensor.requires_grad = True
-            
-            # Generate
+
+            # Reuse the exact tensor that produced the prediction when available.
+            if input_tensor is not None:
+                tensor = input_tensor.detach().clone()
+            else:
+                tensor = self.preprocessor(image).unsqueeze(0).to(self.device)
+
             heatmap = self.grad_cam.generate_heatmap(tensor, class_idx)
+
+            # An all-zero map carries no spatial information; do not present it
+            # as an explanation.
+            if heatmap is None or float(heatmap.max()) <= 1e-8:
+                return self._empty_gradcam_metadata(
+                    "unavailable",
+                    "Grad-CAM unavailable",
+                    "The model produced no class-discriminative spatial signal for this image, so no reliable heatmap "
+                    "could be generated.",
+                )
+
             heatmap_b64, overlay_b64 = overlay_heatmap(heatmap, image)
-            return heatmap_b64, overlay_b64
+            if not heatmap_b64 or not overlay_b64:
+                return self._empty_gradcam_metadata(
+                    "unavailable",
+                    "Grad-CAM unavailable",
+                    "The Grad-CAM engine returned an empty heatmap for this image.",
+                )
+
+            gradcam_confidence = round(confidence_value, 1) if confidence_value is not None else None
+            return {
+                "heatmap": overlay_b64,
+                "heatmap_only": heatmap_b64,
+                "gradcam_available": True,
+                "gradcam_status": "generated",
+                "gradcam_label": f"Grad-CAM: regions contributing to '{disease_name}'",
+                "gradcam_explanation": (
+                    f"The heatmap highlights the regions of this image that most influenced the model's "
+                    f"'{disease_name}' prediction"
+                    + (f" (confidence {gradcam_confidence:.1f}%)." if gradcam_confidence is not None else ".")
+                ),
+                "gradcam_class": disease_name,
+                "gradcam_confidence": gradcam_confidence,
+            }
         except Exception as e:
             logger.error(f"Grad-CAM safe generation failed: {e}")
-            return "", ""
+            return self._empty_gradcam_metadata(
+                "error",
+                "Grad-CAM generation failed",
+                f"Grad-CAM could not be generated: {e}",
+            )
 
     def predict(self, image: Image.Image) -> Dict[str, Any]:
         """Runs inference on a single image and returns multi-label predictions."""
@@ -384,6 +541,15 @@ class InferenceEngine:
                         "normal_probability": 0.0,
                         "heatmap": "",
                         "heatmap_only": "",
+                        "gradcam_available": False,
+                        "gradcam_status": "invalid_image",
+                        "gradcam_label": "No Grad-CAM for an invalid image",
+                        "gradcam_explanation": (
+                            "The uploaded image was not recognised as a chest X-ray, so no prediction or "
+                            "spatial explanation was produced."
+                        ),
+                        "gradcam_class": None,
+                        "gradcam_confidence": None,
                         "scan_quality": "Invalid",
                         "processing_time": f"{processing_time:.2f} sec ({used_api})",
                         "health_advice": ["Please upload a valid chest X-ray image for diagnosis."],
@@ -451,17 +617,22 @@ class InferenceEngine:
                 processing_time = time.time() - start_time
                 primary = predictions_list[0]
                 
-                heatmap_b64, overlay_b64 = self._generate_gradcam_safe(image, primary["disease"])
-                
-                return {
+                # The prediction came from an external vision API, so a local
+                # Grad-CAM map would not explain this model's decision.
+                gradcam_meta = self._generate_gradcam_safe(
+                    image,
+                    primary["disease"],
+                    confidence=primary["confidence"],
+                    source="api",
+                )
+
+                result = {
                     "success": True,
                     "predictions": predictions_list,
                     "prediction": primary["disease"],
                     "confidence": primary["confidence"],
                     "severity": primary["severity"],
                     "normal_probability": round(normal_conf, 2),
-                    "heatmap": overlay_b64,
-                    "heatmap_only": heatmap_b64,
                     "scan_quality": "Good",
                     "processing_time": f"{processing_time:.2f} sec ({used_api})",
                     "health_advice": primary.get("precautions", ["Maintain healthy habits"]),
@@ -469,6 +640,8 @@ class InferenceEngine:
                     "consult_doctor_if": primary.get("symptoms", ["Symptoms persist"]),
                     "symptoms": primary.get("symptoms", ["Cough", "Fever"])
                 }
+                result.update(gradcam_meta)
+                return result
             except Exception as parse_err:
                 logger.error(f"Failed to parse API predictions: {parse_err}. Falling back to local model...")
 
@@ -567,23 +740,29 @@ class InferenceEngine:
                         processing_time = time.time() - start_time
                         primary = predictions_list[0]
                         
-                        heatmap_b64, overlay_b64 = self._generate_gradcam_safe(image, primary["disease"])
-                        
-                        return {
+                        # External API prediction: no local Grad-CAM.
+                        gradcam_meta = self._generate_gradcam_safe(
+                            image,
+                            primary["disease"],
+                            confidence=primary["confidence"],
+                            source="api",
+                        )
+
+                        result = {
                             "success": True,
                             "predictions": predictions_list,
                             "prediction": primary["disease"],
                             "confidence": primary["confidence"],
                             "severity": primary["severity"],
                             "normal_probability": round(normal_conf, 2),
-                            "heatmap": overlay_b64,
-                            "heatmap_only": heatmap_b64,
                             "scan_quality": "Good",
                             "processing_time": f"{processing_time:.2f} sec (Gemini Vision AI)",
                             "health_advice": primary.get("precautions", ["Maintain healthy habits"]),
                             "precautions": primary.get("precautions", ["Standard checkup"]),
                             "consult_doctor_if": primary.get("symptoms", ["Symptoms persist"])
                         }
+                        result.update(gradcam_meta)
+                        return result
             except Exception as gem_err:
                 logger.error(f"Gemini Vision API prediction failed: {gem_err}. Falling back to local PyTorch model...")
 
@@ -695,33 +874,32 @@ class InferenceEngine:
                 "follow_up": normal_info["follow_up"]
             })
 
-        # Grad-CAM heatmap generation for top prediction
-        heatmap_b64 = ""
-        overlay_b64 = ""
-        
-        if len(predictions_list) > 0 and not DISABLE_GRADCAM:
-            top_class = predictions_list[0]["disease"]
-            heatmap_b64, overlay_b64 = self._generate_gradcam_safe(image, top_class)
-        elif DISABLE_GRADCAM:
-            logger.info("Grad-CAM generation is disabled to optimize memory footprint.")
+        # Class-aware Grad-CAM for the reported prediction, using the exact
+        # tensor that produced it. Normal and low-confidence results are
+        # intentionally left without a heatmap.
+        primary = predictions_list[0]
+        gradcam_meta = self._generate_gradcam_safe(
+            image,
+            primary["disease"],
+            confidence=primary["confidence"],
+            input_tensor=tensor,
+            source="local",
+        )
 
         processing_time = time.time() - start_time
         
         # Populate dynamic lists for legacy frontend compatibility
-        primary = predictions_list[0]
         health_advice = primary.get("precautions", ["Maintain healthy habits"])
         precautions = primary.get("precautions", ["Standard checkup"])
         consult_doctor_if = primary.get("symptoms", ["Symptoms persist"])
 
-        return {
+        result = {
             "success": True,
             "predictions": predictions_list,
             "prediction": primary["disease"],  # Legacy compatibility
             "confidence": primary["confidence"],  # Legacy compatibility
             "severity": primary["severity"],  # Legacy compatibility
             "normal_probability": round(normal_conf, 2),
-            "heatmap": overlay_b64,  # Overlaid Grad-CAM
-            "heatmap_only": heatmap_b64,
             "scan_quality": "Good",
             "processing_time": f"{processing_time:.2f} sec",
             "health_advice": health_advice,  # Legacy compatibility
@@ -729,3 +907,5 @@ class InferenceEngine:
             "consult_doctor_if": consult_doctor_if,  # Legacy compatibility
             "symptoms": primary.get("symptoms", ["Cough", "Fever"])
         }
+        result.update(gradcam_meta)
+        return result

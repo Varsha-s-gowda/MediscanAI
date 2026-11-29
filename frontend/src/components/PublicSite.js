@@ -24,7 +24,6 @@ import {
   Server,
   Shield,
   ShieldCheck,
-  Sparkles,
   Stethoscope,
   Upload,
   User,
@@ -40,7 +39,7 @@ export function BrandMark({ subtitle = "Personal Healthcare Platform" }) {
   return (
     <div className="ms-brand">
       <div className="ms-brand-orb">
-        <Sparkles size={19} color="#2DD4BF" />
+        <img className="brand-logo-img" src="/mediscan-logo.png" alt="MediScan AI" />
       </div>
       <div className="ms-brand-copy">
         <span className="ms-brand-name">

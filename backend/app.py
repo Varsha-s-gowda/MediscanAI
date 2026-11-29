@@ -223,7 +223,8 @@ async def predict(image: Optional[UploadFile] = File(None), file: Optional[Uploa
         if prediction_result.get("success"):
             heatmap_b64 = prediction_result.get("heatmap")
             heatmap_only_b64 = prediction_result.get("heatmap_only")
-            
+            gradcam_status = prediction_result.get("gradcam_status", "not_generated")
+
             if heatmap_b64 and heatmap_only_b64:
                 try:
                     import base64
@@ -251,10 +252,25 @@ async def predict(image: Optional[UploadFile] = File(None), file: Optional[Uploa
                 except Exception as gc_save_err:
                     logger.error(f"Failed to save Grad-CAM physical files: {gc_save_err}")
                     gradcam_error = f"Grad-CAM generation failed: {str(gc_save_err)}"
+            elif gradcam_status in (
+                "not_applicable_normal",
+                "withheld_low_confidence_normal",
+                "withheld_low_confidence",
+                "not_applicable_api",
+                "disabled",
+                "invalid_image",
+            ):
+                # Heatmap intentionally withheld. The reason is communicated
+                # through gradcam_label / gradcam_explanation; this is not a
+                # generation failure.
+                logger.info(f"Grad-CAM intentionally not shown: {gradcam_status}")
             else:
-                gradcam_error = "Grad-CAM generation failed: Heatmap not generated"
-        else:
-            gradcam_error = "Grad-CAM generation failed: Prediction unsuccessful"
+                gradcam_error = (
+                    prediction_result.get("gradcam_explanation")
+                    or "Grad-CAM generation failed: Heatmap not generated"
+                )
+        # For unsuccessful predictions there is no prediction to explain, so no
+        # Grad-CAM error is raised.
             
         prediction_result["gradcam_image"] = gradcam_image_url
         prediction_result["gradcam_heatmap"] = gradcam_heatmap_url

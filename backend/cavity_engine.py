@@ -10,7 +10,7 @@ import time
 from typing import Dict, Any, Optional
 
 from torchvision.models import efficientnet_b0, EfficientNet_B0_Weights
-from gradcam import GradCAM, overlay_heatmap
+from gradcam import GradCAM, overlay_heatmap, MIN_EXPLANATION_CONFIDENCE
 from logger import get_logger
 
 logger = get_logger("cavity_engine")
@@ -88,12 +88,14 @@ class CavityInferenceEngine:
         model.eval()
 
         self.model = model
-        # Target the final convolutional stage of EfficientNet-B0 for Grad-CAM
-        self.target_layer = self.model.backbone.features[-1][0]
+        # Target the complete final feature block of EfficientNet-B0
+        # (Conv2d -> BatchNorm -> SiLU), not just its inner Conv2d. This is the
+        # feature map that the classifier actually receives.
+        self.target_layer = self.model.backbone.features[-1]
         try:
             self.grad_cam = GradCAM(self.model, self.target_layer)
         except Exception as e:
-            logger.warn(f"Could not hook Grad-CAM for cavity model: {e}")
+            logger.warning(f"Could not hook Grad-CAM for cavity model: {e}")
             self.grad_cam = None
 
     def predict(self, image: Image.Image) -> Dict[str, Any]:
@@ -109,21 +111,10 @@ class CavityInferenceEngine:
             logits = self.model(input_tensor)
             probs = torch.softmax(logits, dim=1).cpu().numpy()[0]
 
-        pred_idx = int(np.argmax(probs))
+        raw_pred_idx = int(np.argmax(probs))
+        pred_idx = raw_pred_idx
         confidence = float(probs[pred_idx]) * 100.0
         prediction_label = self.classes[pred_idx]
-
-        # Grad-CAM heatmap generation
-        heatmap_base64 = None
-        overlay_base64 = None
-
-        if self.grad_cam is not None:
-            try:
-                cam_tensor = input_tensor.clone().requires_grad_(True)
-                heatmap = self.grad_cam.generate_heatmap(cam_tensor, class_idx=pred_idx)
-                heatmap_base64, overlay_base64 = overlay_heatmap(heatmap, image, alpha=0.45)
-            except Exception as e:
-                logger.warn(f"Failed generating Grad-CAM for cavity: {e}")
 
         # Apply confidence threshold: only report Cavity if model is confident (>55%)
         # This reduces false positives on normal teeth caused by mixed-label training data
@@ -143,6 +134,86 @@ class CavityInferenceEngine:
             "Dentition appears sound without prominent carious cavitation. Maintain standard oral hygiene, twice-daily brushing, and 6-month routine prophylaxis."
         )
 
+        # Class-aware Grad-CAM. Generate the explanation only for the class that
+        # is actually reported, and only when the prediction is abnormal and
+        # confident enough to support a spatial explanation.
+        heatmap_base64 = None
+        overlay_base64 = None
+        gradcam_available = False
+        gradcam_status = "not_generated"
+        gradcam_label = None
+        gradcam_explanation = None
+        gradcam_class = None
+        gradcam_confidence = None
+
+        if self.grad_cam is None:
+            gradcam_status = "unavailable"
+            gradcam_label = "Grad-CAM unavailable"
+            gradcam_explanation = "The Grad-CAM engine is not initialized for the dental model."
+        elif not is_cavity:
+            if confidence < MIN_EXPLANATION_CONFIDENCE:
+                gradcam_status = "withheld_low_confidence_normal"
+                gradcam_label = "No Grad-CAM: NORMAL prediction is low-confidence"
+                if raw_pred_idx == 1:
+                    gradcam_explanation = (
+                        f"The model's raw cavity score was {float(probs[1]) * 100.0:.1f}%, which did not meet the "
+                        f"{CAVITY_THRESHOLD:.0f}% reporting threshold. The reported NORMAL result "
+                        f"(confidence {confidence:.1f}%) is inconclusive; clinical examination is recommended."
+                    )
+                else:
+                    gradcam_explanation = (
+                        f"The model classified this image as NORMAL with {confidence:.1f}% confidence, "
+                        f"below the {MIN_EXPLANATION_CONFIDENCE:.0f}% threshold required for a reliable spatial explanation. "
+                        "The result is inconclusive; clinical examination is recommended."
+                    )
+            else:
+                gradcam_status = "not_applicable_normal"
+                gradcam_label = "No Grad-CAM heatmap for a NORMAL prediction"
+                gradcam_explanation = (
+                    "The model classified this dental image as NORMAL / HEALTHY. "
+                    "A disease-localization heatmap is intentionally not shown because there is no predicted cavity to localize."
+                )
+        elif confidence < MIN_EXPLANATION_CONFIDENCE:
+            gradcam_status = "withheld_low_confidence"
+            gradcam_label = "Grad-CAM withheld: prediction confidence below explanation threshold"
+            gradcam_explanation = (
+                f"The model predicted a cavity with {confidence:.1f}% confidence, below the "
+                f"{MIN_EXPLANATION_CONFIDENCE:.0f}% threshold required for a reliable spatial explanation. "
+                "The finding is inconclusive; interpret with caution."
+            )
+        else:
+            try:
+                cam_tensor = input_tensor.clone().requires_grad_(True)
+                heatmap = self.grad_cam.generate_heatmap(cam_tensor, class_idx=pred_idx)
+                if heatmap is None or float(heatmap.max()) <= 1e-8:
+                    gradcam_status = "unavailable"
+                    gradcam_label = "Grad-CAM unavailable"
+                    gradcam_explanation = (
+                        "The model produced no class-discriminative spatial signal for this image, so no reliable "
+                        "heatmap could be generated."
+                    )
+                else:
+                    heatmap_base64, overlay_base64 = overlay_heatmap(heatmap, image, alpha=0.45)
+                    if heatmap_base64 and overlay_base64:
+                        gradcam_available = True
+                        gradcam_status = "generated"
+                        gradcam_class = prediction_label
+                        gradcam_confidence = round(confidence, 1)
+                        gradcam_label = f"Grad-CAM: regions contributing to '{prediction_label}'"
+                        gradcam_explanation = (
+                            f"The heatmap highlights the regions of this dental image that most influenced the model's "
+                            f"'{prediction_label}' prediction (confidence {confidence:.1f}%)."
+                        )
+                    else:
+                        gradcam_status = "unavailable"
+                        gradcam_label = "Grad-CAM unavailable"
+                        gradcam_explanation = "The Grad-CAM engine returned an empty heatmap for this image."
+            except Exception as e:
+                logger.warning(f"Failed generating Grad-CAM for cavity: {e}")
+                gradcam_status = "error"
+                gradcam_label = "Grad-CAM generation failed"
+                gradcam_explanation = f"Grad-CAM could not be generated: {e}"
+
         return {
             "success": True,
             "prediction": prediction_label,
@@ -155,5 +226,11 @@ class CavityInferenceEngine:
                 "Cavity": round(float(probs[1]) * 100, 1)
             },
             "heatmap": overlay_base64,
-            "heatmap_only": heatmap_base64
+            "heatmap_only": heatmap_base64,
+            "gradcam_available": gradcam_available,
+            "gradcam_status": gradcam_status,
+            "gradcam_label": gradcam_label,
+            "gradcam_explanation": gradcam_explanation,
+            "gradcam_class": gradcam_class,
+            "gradcam_confidence": gradcam_confidence,
         }

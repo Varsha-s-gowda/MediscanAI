@@ -10,7 +10,6 @@ import {
   LogOut,
   Brain,
   History,
-  Sparkles,
   Eye,
   Mail,
   Zap,
@@ -1066,7 +1065,7 @@ function App() {
             <div className="results-nav-left">
               <div className="results-nav-brand">
                 <div className="results-brand-orb">
-                  <Sparkles size={18} color="#2DD4BF" />
+                  <img className="brand-logo-img" src="/mediscan-logo.png" alt="MediScan AI" />
                 </div>
                 <div>
                   <div className="results-brand-title">
@@ -1871,7 +1870,7 @@ function App() {
       {/* ===== AUTHENTICATED HEADER ===== */}
       <header className="ms-app-header">
         <button type="button" className="ms-app-brand" onClick={() => goToTab("dashboard")} aria-label="Go to dashboard">
-          <span className="ms-app-brand-orb"><Sparkles size={20} color="#2DD4BF" /></span>
+          <span className="ms-app-brand-orb"><img className="brand-logo-img" src="/mediscan-logo.png" alt="MediScan AI" /></span>
           <span className="ms-app-brand-copy">
             <span className="ms-app-brand-name">MediScan <span>AI</span></span>
             <span className="ms-app-brand-sub">Personal Healthcare</span>
@@ -1978,7 +1977,7 @@ function App() {
           <aside className="ms-app-drawer" onClick={(event) => event.stopPropagation()} aria-label="Application navigation">
             <div className="ms-app-drawer-head">
               <div className="ms-app-brand">
-                <span className="ms-app-brand-orb"><Sparkles size={18} color="#2DD4BF" /></span>
+                <span className="ms-app-brand-orb"><img className="brand-logo-img" src="/mediscan-logo.png" alt="MediScan AI" /></span>
                 <span className="ms-app-brand-copy">
                   <span className="ms-app-brand-name">MediScan <span>AI</span></span>
                   <span className="ms-app-brand-sub">Personal Healthcare</span>
