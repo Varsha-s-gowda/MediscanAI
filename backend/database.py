@@ -115,7 +115,7 @@ USER_FIELDS = [
 RECORD_FIELDS = [
     "recordId", "userId", "fileName", "fileType", "filePath", "analysisType",
     "prediction", "confidence", "gradcamPath", "reportFindings",
-    "reportSummary", "note", "createdAt",
+    "reportSummary", "reportInterpretation", "note", "createdAt",
 ]
 
 _sqlite_lock = threading.Lock()
@@ -268,11 +268,19 @@ def init_db() -> None:
                     gradcamPath TEXT,
                     reportFindings TEXT,
                     reportSummary TEXT,
+                    reportInterpretation TEXT,
                     note TEXT,
                     createdAt TEXT
                 )
                 """
             )
+            # Forward migration for databases created before the laboratory
+            # interpretation field existed.
+            existing_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(records)")
+            }
+            if "reportInterpretation" not in existing_columns:
+                conn.execute("ALTER TABLE records ADD COLUMN reportInterpretation TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_records_user ON records(userId)"
             )
@@ -336,6 +344,9 @@ def _row_to_record(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
         return None
     doc = {key: row[key] for key in row.keys()}
     doc["reportFindings"] = _decode_report_findings(doc.get("reportFindings"))
+    doc["reportInterpretation"] = _decode_report_findings(
+        doc.get("reportInterpretation")
+    )
     return doc
 
 
@@ -401,7 +412,7 @@ def _insert_record(document: Dict[str, Any]) -> None:
     values = []
     for field in RECORD_FIELDS:
         value = document.get(field)
-        if field == "reportFindings" and value is not None and not isinstance(value, str):
+        if field in ("reportFindings", "reportInterpretation") and value is not None and not isinstance(value, str):
             value = json.dumps(value)
         values.append(value)
     placeholders = ", ".join("?" for _ in RECORD_FIELDS)
@@ -654,6 +665,7 @@ def save_record(
     gradcam_path: Optional[str] = None,
     report_findings: Any = None,
     report_summary: Optional[str] = None,
+    report_interpretation: Any = None,
 ) -> Dict[str, Any]:
     record_id = f"R_{uuid.uuid4().hex[:8].upper()}"
     document = {
@@ -668,6 +680,7 @@ def save_record(
         "gradcamPath": gradcam_path,
         "reportFindings": report_findings,
         "reportSummary": report_summary,
+        "reportInterpretation": report_interpretation,
         "note": None,
         "createdAt": _now_iso(),
     }
@@ -701,6 +714,7 @@ def get_records(user_id: str) -> List[Dict[str, Any]]:
             "gradcamPath": doc.get("gradcamPath"),
             "reportFindings": doc.get("reportFindings"),
             "reportSummary": doc.get("reportSummary"),
+            "reportInterpretation": doc.get("reportInterpretation"),
             "doctorNote": note,
             "doctor_note": note,
             "date": doc.get("createdAt"),
@@ -952,6 +966,7 @@ def save_file_and_result(
     gradcam_path: Optional[str] = None,
     report_findings: Any = None,
     report_summary: Optional[str] = None,
+    report_interpretation: Any = None,
 ) -> Dict[str, Any]:
     user = _resolve_user(patient_id)
     if not user:
@@ -967,6 +982,7 @@ def save_file_and_result(
         gradcam_path=gradcam_path,
         report_findings=report_findings,
         report_summary=report_summary,
+        report_interpretation=report_interpretation,
     )
     return {"file_id": document["recordId"], "analysis_id": document["recordId"]}
 

@@ -173,7 +173,7 @@ class MRIInferenceEngine:
             try:
                 cam_tensor = input_tensor.clone().requires_grad_(True)
                 heatmap = self.grad_cam.generate_heatmap(cam_tensor, class_idx=predicted_idx)
-                heatmap_base64, overlay_base64 = overlay_heatmap(heatmap, image, alpha=0.45)
+                heatmap_base64, overlay_base64 = overlay_heatmap(heatmap, image, alpha=0.6)
             except Exception as e:
                 logger.warning(f"Failed generating Grad-CAM for Brain MRI: {e}")
 

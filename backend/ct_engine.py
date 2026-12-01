@@ -6,7 +6,7 @@ from PIL import Image
 import numpy as np
 from typing import Dict, Any, Optional
 
-from gradcam import GradCAM, overlay_heatmap, MIN_EXPLANATION_CONFIDENCE
+from gradcam import GradCAM, overlay_heatmap
 from logger import get_logger
 
 logger = get_logger("ct_engine")
@@ -129,9 +129,9 @@ class CTInferenceEngine:
                 "Maintain adequate hydration and routine metabolic evaluation if symptomatic."
             )
 
-        # Class-aware Grad-CAM: only explain an abnormal prediction, and only
-        # when the model's confidence is high enough for a spatial explanation
-        # to be meaningful. Normal predictions intentionally get no heatmap.
+        # Class-aware Grad-CAM: generate an explanation for every valid
+        # prediction, including NORMAL results. For NORMAL the map shows the
+        # regions that support the healthy finding.
         heatmap_base64 = None
         overlay_base64 = None
         gradcam_available = False
@@ -145,30 +145,6 @@ class CTInferenceEngine:
             gradcam_status = "unavailable"
             gradcam_label = "Grad-CAM unavailable"
             gradcam_explanation = "The Grad-CAM engine is not initialized for the CT model."
-        elif not is_stone:
-            if confidence < MIN_EXPLANATION_CONFIDENCE:
-                gradcam_status = "withheld_low_confidence_normal"
-                gradcam_label = "No Grad-CAM: NORMAL prediction is low-confidence"
-                gradcam_explanation = (
-                    f"The model classified this CT slice as NORMAL with {confidence:.1f}% confidence, "
-                    f"below the {MIN_EXPLANATION_CONFIDENCE:.0f}% threshold required for a reliable spatial explanation. "
-                    "The result is inconclusive; clinical correlation is recommended."
-                )
-            else:
-                gradcam_status = "not_applicable_normal"
-                gradcam_label = "No Grad-CAM heatmap for a NORMAL prediction"
-                gradcam_explanation = (
-                    "The model classified this CT slice as NORMAL (no stone detected). "
-                    "A disease-localization heatmap is intentionally not shown because there is no predicted stone to localize."
-                )
-        elif confidence < MIN_EXPLANATION_CONFIDENCE:
-            gradcam_status = "withheld_low_confidence"
-            gradcam_label = "Grad-CAM withheld: prediction confidence below explanation threshold"
-            gradcam_explanation = (
-                f"The model predicted a kidney stone with {confidence:.1f}% confidence, below the "
-                f"{MIN_EXPLANATION_CONFIDENCE:.0f}% threshold required for a reliable spatial explanation. "
-                "The finding is inconclusive; interpret with caution."
-            )
         else:
             try:
                 cam_tensor = input_tensor.clone().requires_grad_(True)
@@ -181,17 +157,24 @@ class CTInferenceEngine:
                         "heatmap could be generated."
                     )
                 else:
-                    heatmap_base64, overlay_base64 = overlay_heatmap(heatmap, image, alpha=0.45)
+                    heatmap_base64, overlay_base64 = overlay_heatmap(heatmap, image, alpha=0.6)
                     if heatmap_base64 and overlay_base64:
                         gradcam_available = True
                         gradcam_status = "generated"
                         gradcam_class = prediction_label
                         gradcam_confidence = round(confidence, 1)
-                        gradcam_label = f"Grad-CAM: regions contributing to '{prediction_label}'"
-                        gradcam_explanation = (
-                            f"The heatmap highlights the regions of this CT slice that most influenced the model's "
-                            f"'{prediction_label}' prediction (confidence {confidence:.1f}%)."
-                        )
+                        if is_stone:
+                            gradcam_label = f"Grad-CAM: regions contributing to '{prediction_label}'"
+                            gradcam_explanation = (
+                                f"The heatmap highlights the regions of this CT slice that most influenced the model's "
+                                f"'{prediction_label}' prediction (confidence {confidence:.1f}%)."
+                            )
+                        else:
+                            gradcam_label = "Grad-CAM: regions supporting the NORMAL prediction"
+                            gradcam_explanation = (
+                                f"The heatmap highlights the regions of this CT slice that most influenced the model's "
+                                f"NORMAL prediction (confidence {confidence:.1f}%)."
+                            )
                     else:
                         gradcam_status = "unavailable"
                         gradcam_label = "Grad-CAM unavailable"

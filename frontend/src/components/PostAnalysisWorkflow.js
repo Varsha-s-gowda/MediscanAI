@@ -1,8 +1,6 @@
 import React, { useState } from "react";
 import {
   Sparkles,
-  AlertTriangle,
-  CheckCircle2,
   FileText,
   Printer,
   Download,
@@ -14,6 +12,19 @@ import {
   ArrowRight,
   ArrowLeft
 } from "lucide-react";
+import {
+  AI_DISCLAIMER,
+  ScreeningReport,
+  ScreeningReportPrint,
+  buildReportModel,
+  getScreeningStatus
+} from "./ScreeningReport";
+import {
+  LabReport,
+  LabReportPrint,
+  buildLabReportModel,
+  labReportToText
+} from "./LabReport";
 
 export const formatExplanationPoints = (explanationStr) => {
   if (!explanationStr) return [];
@@ -24,121 +35,6 @@ export const formatExplanationPoints = (explanationStr) => {
     .filter(s => s.length > 5);
   if (points.length === 0) return [explanationStr];
   return points;
-};
-
-export const getDoctorConsultationGuidance = (pred, modality) => {
-  const p = (pred || "").toLowerCase();
-  const m = (modality || "").toLowerCase();
-
-  if (m.includes("dental") || m.includes("cavity") || p.includes("caries") || p.includes("cavity")) {
-    return "Schedule a consultation with a licensed Dentist or Endodontist for clinical bitewing inspection, pulp vitality testing, and restorative intervention.";
-  }
-  if (m.includes("ct") || m.includes("kidney") || m.includes("stone")) {
-    return "Consult a Urologist promptly for non-contrast helical CT stone sizing (mm), outflow tract assessment, and therapeutic stone extraction planning.";
-  }
-  if (m.includes("report") || m.includes("medical") || m.includes("lab")) {
-    return "Consult your Primary Care Physician, Internist, or relevant Specialist (Hematologist / Endocrinologist) to correlate abnormal lab parameters with clinical history.";
-  }
-  if (p.includes("covid")) {
-    return "Consult a Pulmonologist or Infectious Disease Specialist immediately for COVID-19 protocol, inflammatory marker checks, and viral monitoring.";
-  }
-  if (p.includes("tuberculosis") || p.includes("tb")) {
-    return "Urgent consultation with an Infectious Disease Specialist or Pulmonologist for DOTS anti-tubercular therapy initiation and isolation protocols.";
-  }
-  if (p.includes("pneumonia")) {
-    return "Consult a Pulmonologist or General Physician promptly for chest auscultation, inflammatory blood work, and targeted antimicrobial therapy.";
-  }
-  return "Consult your attending General Physician or Specialist to review imaging findings in context of your personal health history.";
-};
-
-export const getTreatmentCureSteps = (pred, modality) => {
-  const p = (pred || "").toLowerCase();
-  const m = (modality || "").toLowerCase();
-
-  if (m.includes("dental") || m.includes("cavity") || p.includes("caries") || p.includes("cavity")) {
-    return [
-      "Fluoride Varnish & Remineralization Therapy: For early incipient white-spot enamel lesions, apply high-concentration 5% sodium fluoride varnish.",
-      "Composite Resin Restoration (Filling): For cavitated caries in dentin, undergo minimally invasive excavation followed by biocompatible composite bonding.",
-      "Root Canal Treatment (Endodontics): If deep carious decay extends to dental pulp causing pulpitis/necrosis, complete pulp extirpation and obturation.",
-      "Full Ceramic/Zirconia Crown: Indicated for teeth with extensive coronal structural tooth loss to restore functional masticatory anatomy.",
-      "Preventive Hygiene Protocol: Brush twice daily with fluoridated dentifrice (1450 ppm F), clean interdentally daily, and minimize refined sugars."
-    ];
-  }
-
-  if (m.includes("ct") || m.includes("kidney") || m.includes("stone")) {
-    const isStone = p.includes("stone") || p.includes("calculi");
-    return isStone ? [
-      "Medical Expulsive Therapy (MET): Alpha-blockers (e.g. Tamsulosin 0.4 mg) to relax ureteral smooth muscle for stones ≤5mm.",
-      "High Volume Hydration: Maintain 2.5–3.0 L/day oral fluid intake to achieve minimum 2 L/day clear urinary output.",
-      "Analgesic Protocol: First-line NSAIDs (Ketorolac / Ibuprofen) combined with antispasmodics for acute ureteric colic pain management.",
-      "Extracorporeal Shock Wave Lithotripsy (ESWL): Acoustic shockwave fragmentation for non-obstructing renal pelvic stones <15mm.",
-      "Ureteroscopy & Holmium Laser Lithotripsy (URS): Direct endoscopic visualization and laser dusting for ureteral or obstructing calculi."
-    ] : [
-      "Maintain adequate daily hydration of 2.0–2.5 L/day to preserve optimal glomerular filtration.",
-      "Follow a balanced low-sodium dietary pattern to maintain normal calcium oxalate excretion.",
-      "Schedule routine annual metabolic urine chemistry and abdominal ultrasound check-ups."
-    ];
-  }
-
-  if (m.includes("report") || m.includes("medical") || m.includes("lab")) {
-    return [
-      "Correlate Extracted Abnormal Markers: Cross-reference out-of-range biomarkers (CBC, lipid, glucose, or renal parameters) with clinical presentation.",
-      "Follow-up Confirmatory Testing: Repeat targeted biomarker assay in 2–4 weeks to establish baseline vs. acute transient fluctuation.",
-      "Dietary & Lifestyle Modification: Tailor nutritional intake, physical exercise, and sleep patterns based on metabolic panel indicators.",
-      "Targeted Pharmacotherapy: Initiate medication adjustments (e.g. lipid-lowering, antihypertensive, glycemic control) under specialist supervision.",
-      "Preventive Health Surveillance: Routine quarterly or biannual blood panel screening to monitor biomarker progression."
-    ];
-  }
-
-  if (p.includes("pneumonia")) {
-    return [
-      "Targeted Antimicrobial Regimen: Complete empirical oral or IV antibiotic course (e.g. Amoxicillin-Clavulanate, Azithromycin, or Ceftriaxone) as prescribed by attending physician.",
-      "Incentive Spirometry: Perform 5–10 deep respiratory volume repetitions hourly to promote alveolar expansion and clear bronchial exudate.",
-      "Bronchial Clearance & Hydration: Maintain oral fluid intake of 2.0–2.5 L/day and consider prescribed expectorants to thin pulmonary secretions.",
-      "Supportive Rest Protocol: Rest in a semi-upright (semi-Fowler's, 30–45°) position to maximize diaphragmatic excursion and oxygenation.",
-      "Follow-up Imaging: Repeat chest radiograph in 4–6 weeks to document radiographic resolution and rule out underlying parenchymal disease."
-    ];
-  }
-
-  if (p.includes("tuberculosis") || p.includes("tb")) {
-    return [
-      "Directly Observed First-Line RHEZ Therapy: Initiate 2-month intensive phase (Rifampicin, Isoniazid, Pyrazinamide, Ethambutol).",
-      "Continuation Phase: 4-month maintenance phase (Rifampicin + Isoniazid) under strict clinical DOTS compliance monitoring.",
-      "Baseline & Interval Hepatic Function Monitoring: Periodic liver enzymes (ALT/AST/Bilirubin) to prevent drug-induced hepatotoxicity.",
-      "Nutritional & Airborne Precautions: High-protein diet and respiratory hygiene until consecutive sputum smear negativity is verified."
-    ];
-  }
-
-  if (p.includes("covid")) {
-    return [
-      "Pulse Oximetry Surveillance: Monitor resting SpO2 every 4–6 hours; seek immediate care if SpO2 drops below 94%.",
-      "Prone Positioning Protocol: Alternate awake prone positioning (30–120 min intervals) to improve ventilation-perfusion matching.",
-      "Hydration & Symptomatic Management: Antipyretics (Paracetamol) for fever, adequate oral rehydration, and avoidance of exertion.",
-      "Anti-inflammatory / Antiviral Evaluation: Consult clinical specialist for oral antivirals (Paxlovid) or corticosteroids if oxygen-dependent."
-    ];
-  }
-
-  return [
-    "Continue standard age-appropriate preventative health maintenance.",
-    "Maintain balanced nutrition, regular aerobic exercise, and healthy sleep hygiene.",
-    "Schedule annual routine primary care physical examination."
-  ];
-};
-
-export const getEmergencyRedFlags = (pred, modality) => {
-  const p = (pred || "").toLowerCase();
-  const m = (modality || "").toLowerCase();
-
-  if (m.includes("dental") || m.includes("cavity") || p.includes("caries") || p.includes("cavity")) {
-    return "Emergency Red Flags: Rapidly spreading facial or submandibular swelling, difficulty swallowing/breathing (Ludwig's angina risk), high fever (>38.5°C), or severe unmanageable pain.";
-  }
-  if (m.includes("ct") || m.includes("kidney") || m.includes("stone")) {
-    return "Emergency Red Flags: Intractable severe flank pain unresponsive to medications, persistent vomiting, high fever with chills (indicator of urosepsis), or inability to urinate (anuria).";
-  }
-  if (m.includes("report") || m.includes("medical") || m.includes("lab")) {
-    return "Emergency Red Flags: Critical lab values (severe thrombocytopenia <20k, severe anemia Hb <7 g/dL, severe hypoglycemia <50 mg/dL, or acute electrolyte crises).";
-  }
-  return "Emergency Red Flags: Resting blood oxygen saturation (SpO2) dropping below 92%, acute respiratory distress, severe persistent chest pain, coughing up blood (hemoptysis), confusion, or cyanosis (bluish lips/face).";
 };
 
 export function ensurePostAnalysis(analysis, modalityHint = "Chest X-Ray") {
@@ -315,13 +211,20 @@ export default function PostAnalysisWorkflow({
   };
 
   const originalImg = getFullImageUrl(result.filePath || result.original_image || result.report?.original_image_url);
-  const gradcamImg = getFullImageUrl(result.gradcamPath || result.gradcam_image || result.heatmap || result.report?.gradcam_image_url);
+  const gradcamImg = getFullImageUrl(
+    result.gradcamPath ||
+      result.gradcam_image ||
+      result.heatmap ||
+      result.report?.gradcam_image_url
+  );
+  const gradcamHeatmapImg = getFullImageUrl(
+    result.gradcam_heatmap || result.heatmap_only || result.report?.gradcam_heatmap_url
+  );
 
   // Modality helpers
   const modLower = (postData.modality || modality || "").toLowerCase();
   let modelName = "DenseNet-121";
   let scanTitle = "Chest Radiograph (PA)";
-  let icdCode = "ICD-10 J18.9";
   let viewTag = "PA";
   let windowPresets = ["Lung", "Mediastinum", "Bone"];
   let primaryFindingTitle = postData.prediction;
@@ -329,19 +232,16 @@ export default function PostAnalysisWorkflow({
   if (modLower.includes("dental") || modLower.includes("cavity")) {
     modelName = "EfficientNet-B0";
     scanTitle = "Dental Radiograph (Bitewing)";
-    icdCode = "ICD-10 K02.9";
     viewTag = "BITEWING";
     windowPresets = ["Enamel", "Dentin", "Periodontal"];
   } else if (modLower.includes("ct") || modLower.includes("kidney") || modLower.includes("stone")) {
     modelName = "MobileNetV2";
     scanTitle = "Abdominal CT Scan (Renal Helical)";
-    icdCode = "ICD-10 N20.0";
     viewTag = "AXIAL CT";
     windowPresets = ["Soft Tissue", "Renal Helical", "Bone"];
   } else if (modLower.includes("report") || modLower.includes("medical") || modLower.includes("lab")) {
     modelName = "OCR-NLP Engine";
     scanTitle = "Medical Lab Report";
-    icdCode = "LOINC / Z01.89";
     viewTag = "REPORT OCR";
     windowPresets = ["Standard", "Contrast", "Inverted"];
   }
@@ -354,17 +254,28 @@ export default function PostAnalysisWorkflow({
     primaryFindingTitle = postData.prediction;
   }
 
-  const riskLabel = postData.severity === "High"
-    ? "HIGH RISK • CRITICAL TIER"
-    : postData.severity === "Moderate"
-    ? "MODERATE • PSI CLASS III"
-    : "LOW RISK • BENIGN TIER";
+  // Grad-CAM highlights regions that contributed to an abnormal prediction.
+  // For a normal result there is no abnormal region to explain, so only the
+  // original photograph is shown.
+  const predictionIsNormal = getScreeningStatus(postData.prediction).isNormal;
 
-  const riskScore = postData.severity === "High"
-    ? "0.88 Risk Index"
-    : postData.severity === "Moderate"
-    ? "0.64 Risk Index"
-    : "0.12 Risk Index";
+  // Structured AI screening report: every field is derived from the existing
+  // prediction / Grad-CAM payload returned by the backend.
+  const screeningReport = buildReportModel({
+    result,
+    postData,
+    modality,
+    originalImg,
+    gradcamImg,
+    gradcamHeatmapImg
+  });
+
+  // Laboratory reports use a dedicated interpretation layer. It reads the
+  // extracted findings and backend interpretation directly, never the synthetic
+  // post-analysis values (which are only meaningful for imaging models).
+  const labReport = isReportModality
+    ? buildLabReportModel({ result, patientData })
+    : null;
 
   const isDental = modLower.includes("dental") || modLower.includes("cavity");
   const stepperSteps = isDental ? [
@@ -372,14 +283,14 @@ export default function PostAnalysisWorkflow({
     { id: 2, label: "Preprocessing & Contrast", target: "section-image-viewer" },
     { id: 3, label: "Caries & Demineralization Map", target: "section-ai-prediction" },
     { id: 4, label: "ICDAS Grade Assessment", target: "section-severity" },
-    { id: 5, label: "Action Plan", target: "section-action-plan" },
+    { id: 5, label: "Screening Report", target: "section-ai-summary" },
     { id: 6, label: "Clinical Report Export", target: null }
   ] : [
     { id: 1, label: "Upload Scan", target: null },
     { id: 2, label: "AI Prediction", target: "section-ai-prediction" },
-    { id: 3, label: "Explanation", target: "section-explanation" },
-    { id: 4, label: "Severity", target: "section-severity" },
-    { id: 5, label: "Action Plan", target: "section-action-plan" },
+    { id: 3, label: "Explanation", target: "section-gradcam" },
+    { id: 4, label: "Interpretation", target: "section-interpretation" },
+    { id: 5, label: "Screening Report", target: "section-ai-summary" },
     { id: 6, label: "Report", target: null }
   ];
 
@@ -402,25 +313,53 @@ export default function PostAnalysisWorkflow({
   };
 
   const handleCopyReport = () => {
+    if (isReportModality && labReport) {
+      navigator.clipboard.writeText(labReportToText(labReport)).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      });
+      return;
+    }
+    const sr = screeningReport;
     const reportText = `
-MEDISCAN AI — CLINICAL ANALYSIS REPORT
+MEDISCAN AI — AI DIAGNOSTIC SCREENING REPORT
 ==================================================
-Report ID: ${postData.report_id}
-Date: ${postData.generated_at}
-Modality: ${postData.modality}
+DISEASE PREDICTION: ${sr.prediction} (${sr.confidencePct !== null ? `${sr.confidencePct}% confidence` : "confidence not reported"}) — Screening status: ${sr.status.label}
+
+Report ID: ${sr.reportId}
+Date: ${sr.generatedAt || "—"}
+Category: ${sr.profile.scanCategory}
 Patient: ${patientData ? `${patientData.name} (ID: ${patientData.patientId})` : "Public / Anonymous"}
-Primary Finding: ${postData.prediction} (${postData.confidence}%)
-Severity Level: ${postData.severity}
-ICD-10 Code: ${icdCode}
 
-EXPLANATION:
-${postData.explanation}
+1. AI DIAGNOSTIC SUMMARY
+Predicted Condition: ${sr.prediction}
+Model Confidence: ${sr.confidencePct !== null ? `${sr.confidencePct}%` : "Not reported"}
+Screening Status: ${sr.status.label}
+AI Model Used: ${sr.modelName}
+Scan Category: ${sr.profile.scanCategory}
 
-RECOMMENDATIONS:
-${postData.recommendations.map((r, i) => `${i + 1}. ${r}`).join("\n")}
+2. ${sr.isImaging ? "IMAGE FINDINGS" : "DOCUMENT FINDINGS"}
+Detected Visual Pattern: ${sr.detectedPattern}
+${sr.isImaging ? "Potentially Affected Region" : "Document Scope"}: ${sr.region}
+Abnormality Status: ${sr.status.label} — ${sr.abnormalityText}
+Explanation: ${sr.explanation}
+${sr.topOutputs.length > 0 ? `Model Outputs: ${sr.topOutputs.map((o) => `${o.label} ${o.value}%`).join(", ")}` : ""}
 
-DISCLAIMER:
-${postData.disclaimer}
+3. GRAD-CAM EXPLAINABILITY
+${sr.hasGradcam ? sr.gradcam.explanation || `Heatmap generated for the "${sr.prediction}" prediction.` : sr.gradcam.explanation || "Grad-CAM is not available for this analysis."}
+
+4. DIAGNOSTIC INTERPRETATION
+What this condition generally means: ${sr.overview}
+What the model's prediction indicates: ${sr.predictionIndicates}
+Limitations and uncertainty:
+${sr.limitations.map((item) => `- ${item}`).join("\n")}
+
+5. CLINICAL FOLLOW-UP
+${sr.followUp.map((item, i) => `${i + 1}. ${item}`).join("\n")}
+This report does not prescribe medicines, dosages or treatment protocols, and it does not make a definitive diagnosis.
+
+6. AI DISCLAIMER
+${AI_DISCLAIMER}
 ==================================================`;
 
     navigator.clipboard.writeText(reportText.trim()).then(() => {
@@ -430,10 +369,25 @@ ${postData.disclaimer}
   };
 
   const handleDownloadJSON = () => {
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(postData, null, 2));
+    const payload = isReportModality
+      ? {
+          reportId: labReport?.reportId,
+          generatedAt: labReport?.generatedAt,
+          reportFindings: result?.reportFindings || [],
+          reportSummary: result?.reportSummary || "",
+          reportInterpretation: result?.reportInterpretation || null
+        }
+      : postData;
+    const identifier = isReportModality
+      ? labReport?.reportId || postData.report_id
+      : postData.report_id;
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(payload, null, 2));
     const downloadAnchor = document.createElement("a");
     downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", `mediscan_sr_${postData.report_id}.json`);
+    downloadAnchor.setAttribute(
+      "download",
+      `${isReportModality ? "mediscan_lab" : "mediscan_sr"}_${identifier}.json`
+    );
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -634,7 +588,10 @@ ${postData.disclaimer}
           {/* Side-by-Side Dual Image Viewing Grid */}
           <div className="stage1-dual-viewport-grid">
             {/* Left Tile: Original Scan */}
-            <div className="stage1-image-tile">
+            <div
+              className="stage1-image-tile"
+              style={predictionIsNormal ? { gridColumn: "1 / -1" } : undefined}
+            >
               <div className="tile-header-bar">
                 <div className="tile-badge-left">
                   <span className="tile-dot original"></span>
@@ -670,49 +627,51 @@ ${postData.disclaimer}
               </div>
             </div>
 
-            {/* Right Tile: Grad-CAM Heatmap Visualization */}
-            <div className="stage1-image-tile">
-              <div className="tile-header-bar">
-                <div className="tile-badge-left">
-                  <span className="tile-dot gradcam"></span>
-                  <span className="tile-title-text">GRAD-CAM VISUALIZATION</span>
+            {/* Right Tile: Grad-CAM Heatmap Visualization (abnormal results only) */}
+            {!predictionIsNormal && (
+              <div className="stage1-image-tile">
+                <div className="tile-header-bar">
+                  <div className="tile-badge-left">
+                    <span className="tile-dot gradcam"></span>
+                    <span className="tile-title-text">GRAD-CAM VISUALIZATION</span>
+                  </div>
+                  <span className="tile-tag-meta">Saliency Activation Map</span>
                 </div>
-                <span className="tile-tag-meta">Saliency Activation Map</span>
+
+                <div className="tile-canvas-wrap">
+                  <div className="scan-frame-corner tl" />
+                  <div className="scan-frame-corner tr" />
+                  <div className="scan-frame-corner bl" />
+                  <div className="scan-frame-corner br" />
+
+                  <div
+                    className="stage1-img-wrapper"
+                    style={{
+                      filter: `${contrastInvert ? "invert(100%)" : "none"} contrast(${windowPreset === "bone" ? 1.4 : 1.1})`,
+                      transform: `scale(${zoomLevel})`,
+                      transition: "transform 0.3s ease, filter 0.3s ease"
+                    }}
+                  >
+                    <img
+                      src={gradcamImg || originalImg}
+                      alt="Grad-CAM Saliency Overlay"
+                      className="stage1-viewport-img"
+                    />
+                  </div>
+
+                  {/* Saliency Heatmap Legend */}
+                  <div className="viewer-overlay-legend">
+                    <div className="legend-color-bar" />
+                    <span>P({primaryFindingTitle}) Attention Zone</span>
+                  </div>
+
+                  <div className="tile-footer-caption">
+                    <span style={{ color: "#2DD4BF" }}>Confidence: {postData.confidence}%</span>
+                    <span>Neural Weight Backpropagation</span>
+                  </div>
+                </div>
               </div>
-
-              <div className="tile-canvas-wrap">
-                <div className="scan-frame-corner tl" />
-                <div className="scan-frame-corner tr" />
-                <div className="scan-frame-corner bl" />
-                <div className="scan-frame-corner br" />
-
-                <div
-                  className="stage1-img-wrapper"
-                  style={{
-                    filter: `${contrastInvert ? "invert(100%)" : "none"} contrast(${windowPreset === "bone" ? 1.4 : 1.1})`,
-                    transform: `scale(${zoomLevel})`,
-                    transition: "transform 0.3s ease, filter 0.3s ease"
-                  }}
-                >
-                  <img
-                    src={gradcamImg || originalImg}
-                    alt="Grad-CAM Saliency Overlay"
-                    className="stage1-viewport-img"
-                  />
-                </div>
-
-                {/* Saliency Heatmap Legend */}
-                <div className="viewer-overlay-legend">
-                  <div className="legend-color-bar" />
-                  <span>P({primaryFindingTitle}) Attention Zone</span>
-                </div>
-
-                <div className="tile-footer-caption">
-                  <span style={{ color: "#2DD4BF" }}>Confidence: {postData.confidence}%</span>
-                  <span>Neural Weight Backpropagation</span>
-                </div>
-              </div>
-            </div>
+            )}
           </div>
 
           {/* Bottom Stage 1 Callout & Action Bar */}
@@ -720,7 +679,9 @@ ${postData.disclaimer}
             <div className="stage1-bottom-desc">
               <Sparkles size={16} color="#2DD4BF" />
               <span>
-                Visual attention localized over target pathology coordinates. Review the radiographic exposure alongside Grad-CAM saliency before advancing to synthesis.
+                {predictionIsNormal
+                  ? "The model did not detect an abnormal region, so no Grad-CAM saliency map is generated. The original scan is shown."
+                  : "Visual attention localized over target pathology coordinates. Review the radiographic exposure alongside Grad-CAM saliency before advancing to synthesis."}
               </span>
             </div>
             <button
@@ -752,14 +713,18 @@ ${postData.disclaimer}
             )}
 
             <div className="stage2-report-meta">
-              <span className="stage2-id-badge">REPORT: {postData.report_id}</span>
-              <span className="stage2-mod-tag">{postData.modality}</span>
+              <span className="stage2-id-badge">
+                REPORT: {isReportModality ? labReport?.reportId : postData.report_id}
+              </span>
+              <span className="stage2-mod-tag">
+                {isReportModality ? "Laboratory Report" : postData.modality}
+              </span>
             </div>
 
             <div className="stage2-export-actions">
               <button className="stage2-action-btn primary" onClick={() => setShowReportModal(true)}>
                 <Printer size={15} />
-                <span>Save as PDF / Print</span>
+                <span>Download Report (PDF)</span>
               </button>
               <button className="stage2-action-btn" onClick={handleDownloadJSON}>
                 <Download size={15} />
@@ -772,161 +737,15 @@ ${postData.disclaimer}
             </div>
           </div>
 
-          {/* Full-Screen Report Layout Grid */}
+          {/* AI Diagnostic Screening Report / Laboratory Interpretation */}
           <div className="stage2-report-grid">
-            {/* Header Diagnostic Banner */}
-            <div className="stage2-diagnostic-banner">
-              <div className="stage2-banner-left">
-                <div className="stage2-finding-code">PRIMARY FINDING ({icdCode})</div>
-                <h1 className="stage2-finding-heading">{primaryFindingTitle}</h1>
-                <div className="stage2-badges-strip">
-                  <span className="stage2-conf-pill">{postData.confidence}% Confidence</span>
-                  <span className="stage2-status-pill">
-                    <span className="glowing-green-dot"></span>
-                    Verified Neural Classification
-                  </span>
-                  <span className="stage2-arch-pill">{modelName}</span>
-                </div>
-              </div>
+            {isReportModality ? (
+              <LabReport report={labReport} />
+            ) : (
+              <ScreeningReport report={screeningReport} />
+            )}
 
-              <div className="stage2-banner-right">
-                <div className={`stage2-severity-card severity-${postData.severity.toLowerCase()}`}>
-                  <div className="stage2-sev-header">
-                    <span className="stage2-sev-label">{riskLabel}</span>
-                    <AlertTriangle size={18} color={postData.severity === "High" ? "#EF4444" : postData.severity === "Moderate" ? "#F59E0B" : "#10B981"} />
-                  </div>
-                  <div className="stage2-risk-score">{riskScore}</div>
-                  <p className="stage2-sev-desc">{postData.severity_description}</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Two Column Detailed Findings & Action Plan */}
-            <div className="stage2-details-row">
-              {/* Left Column: Detailed Findings & Morphological Explanation */}
-              <div className="stage2-detail-card">
-                <div className="detail-card-header">
-                  <FileText size={18} color="#2DD4BF" />
-                  <h3>1. Morphological Findings & Diagnostic Explanation</h3>
-                </div>
-
-                <div className="detail-card-body">
-                  <ul className="stage2-points-list">
-                    {formatExplanationPoints(postData.explanation).map((point, idx) => (
-                      <li key={idx}>
-                        <span className="bullet-point-arrow">›</span>
-                        <span>{point}</span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  {result.reportFindings && Array.isArray(result.reportFindings) && result.reportFindings.length > 0 && (
-                    <div className="stage2-lab-table-wrap">
-                      <h4>Extracted Laboratory Biomarkers</h4>
-                      <table className="stage2-lab-table">
-                        <thead>
-                          <tr>
-                            <th>Metric</th>
-                            <th>Value</th>
-                            <th>Unit</th>
-                            <th>Reference Range</th>
-                            <th>Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {result.reportFindings.map((row, rIdx) => {
-                            const st = (row.status || "UNKNOWN").toUpperCase();
-                            const badgeColor = st === "HIGH" ? "#EF4444" : st === "LOW" ? "#38BDF8" : st === "NORMAL" ? "#34D399" : "#94A3B8";
-                            return (
-                              <tr key={rIdx}>
-                                <td><strong>{row.test_name}</strong></td>
-                                <td>{row.value}</td>
-                                <td>{row.unit || "-"}</td>
-                                <td>{row.reference_text || row.reference || "-"}</td>
-                                <td>
-                                  <span className="lab-status-badge" style={{ color: badgeColor, borderColor: `${badgeColor}40`, background: `${badgeColor}15` }}>
-                                    {st}
-                                  </span>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {/* Visual Reference Thumbnails embedded in Report */}
-                  {!isReportModality && (
-                    <div className="stage2-report-thumbnails">
-                      <div className="thumb-item" onClick={() => setWorkflowStage("image_analysis")}>
-                        <span className="thumb-label">Original Radiograph</span>
-                        <img src={originalImg || gradcamImg} alt="Original" />
-                      </div>
-                      {gradcamImg && (
-                        <div className="thumb-item" onClick={() => setWorkflowStage("image_analysis")}>
-                          <span className="thumb-label">Grad-CAM Heatmap</span>
-                          <img src={gradcamImg} alt="Grad-CAM" />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Right Column: Recommendations, Specialist Care, & Treatment Protocols */}
-              <div className="stage2-detail-card">
-                <div className="detail-card-header">
-                  <CheckCircle2 size={18} color="#38BDF8" />
-                  <h3>2. Clinical Recommendations & Action Plan</h3>
-                </div>
-
-                <div className="detail-card-body">
-                  <ul className="stage2-points-list">
-                    {postData.recommendations.map((rec, i) => (
-                      <li key={i}>
-                        <span className="bullet-point-arrow" style={{ color: "#38BDF8" }}>✓</span>
-                        <span>{rec}</span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  {/* Specialist Consultation Guidance */}
-                  <div className="treatment-block specialist">
-                    <div className="treatment-block-title">
-                      👨‍⚕️ Specialist Doctor Consultation Guidance
-                    </div>
-                    <div className="treatment-block-content">
-                      {getDoctorConsultationGuidance(postData.prediction, postData.modality)}
-                    </div>
-                  </div>
-
-                  {/* Therapeutic Treatment & Cure Measures */}
-                  <div className="treatment-block therapeutic">
-                    <div className="treatment-block-title">
-                      💊 Therapeutic Treatment & Cure Measures
-                    </div>
-                    <ul className="treatment-steps-list">
-                      {getTreatmentCureSteps(postData.prediction, postData.modality).map((step, idx) => (
-                        <li key={idx}>{step}</li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  {/* Emergency Escalation Red Flags */}
-                  <div className="treatment-block red-flags">
-                    <div className="treatment-block-title">
-                      ⚠️ Red Flags & Emergency Escalation
-                    </div>
-                    <div className="treatment-block-content red-flags-text">
-                      {getEmergencyRedFlags(postData.prediction, postData.modality)}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Bottom PDF CTA & Disclaimer */}
+            {/* Bottom PDF CTA */}
             <div className="stage2-bottom-actions">
               {!isReportModality && (
                 <button
@@ -943,12 +762,8 @@ ${postData.disclaimer}
                 onClick={() => setShowReportModal(true)}
               >
                 <Printer size={18} />
-                <span>Generate Official Medical Report (PDF)</span>
+                <span>Download Report as PDF</span>
               </button>
-            </div>
-
-            <div className="stage2-disclaimer-note">
-              {postData.disclaimer}
             </div>
           </div>
         </main>
@@ -971,13 +786,15 @@ ${postData.disclaimer}
             <div className="modal-header-bar no-print">
               <div className="modal-header-left">
                 <FileText size={20} color="#2DD4BF" />
-                <h3>Official Diagnostic Medical Report</h3>
-                <span className="report-id-pill">{postData.report_id}</span>
+                <h3>{isReportModality ? "Laboratory Report Interpretation" : "AI Diagnostic Screening Report"}</h3>
+                <span className="report-id-pill">
+                  {isReportModality ? labReport?.reportId : screeningReport.reportId}
+                </span>
               </div>
 
               <div className="modal-header-actions">
                 <button className="modal-action-btn primary" onClick={() => window.print()}>
-                  <Printer size={15} /> Print / Save as PDF
+                  <Printer size={15} /> Download PDF
                 </button>
                 <button className="modal-action-btn" onClick={handleDownloadJSON}>
                   <Download size={15} /> Download JSON
@@ -993,133 +810,11 @@ ${postData.disclaimer}
 
             {/* Printable Document Body */}
             <div className="report-print-sheet" id="printable-report">
-              <div className="rep-sheet-header">
-                <div className="rep-brand-col">
-                  <h2>MEDISCAN AI RADIOLOGY REPORT</h2>
-                  <p>Certified Clinical Decision Support Network • DICOM v3.0 Conforming</p>
-                </div>
-                <div className="rep-meta-col">
-                  <div><strong>Report ID:</strong> {postData.report_id}</div>
-                  <div><strong>Generated:</strong> {postData.generated_at}</div>
-                  <div><strong>Modality:</strong> {postData.modality}</div>
-                </div>
-              </div>
-
-              <div className="rep-patient-strip">
-                <div><strong>Patient Name:</strong> {patientData?.name || "Anonymous Patient"}</div>
-                <div><strong>Patient ID:</strong> {patientData?.patientId || "N/A"}</div>
-                <div><strong>Status:</strong> Automated AI Triage Analysis</div>
-              </div>
-
-              <div className="rep-section">
-                <h4>1. PRIMARY DIAGNOSTIC FINDINGS</h4>
-                <div className="rep-finding-card">
-                  <div className="finding-row">
-                    <span className="f-title">{primaryFindingTitle}</span>
-                    <span className="f-conf">Confidence: {postData.confidence}%</span>
-                  </div>
-                  <div className="f-desc">
-                    <ul style={{ margin: 0, paddingLeft: "16px", display: "flex", flexDirection: "column", gap: "4px" }}>
-                      {formatExplanationPoints(postData.explanation).map((p, i) => (
-                        <li key={i} style={{ fontSize: "11px", lineHeight: "1.4" }}>{p}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-
-                {result.reportFindings && Array.isArray(result.reportFindings) && result.reportFindings.length > 0 && (
-                  <div style={{ marginTop: "14px" }}>
-                    <h5 style={{ fontSize: "12px", margin: "8px 0", color: "#1E293B" }}>EXTRACTED BIOMARKER PANELS</h5>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", border: "1px solid #E2E8F0" }}>
-                      <thead>
-                        <tr style={{ background: "#F1F5F9", color: "#475569" }}>
-                          <th style={{ padding: "6px", textAlign: "left" }}>Test Parameter</th>
-                          <th style={{ padding: "6px", textAlign: "left" }}>Value</th>
-                          <th style={{ padding: "6px", textAlign: "left" }}>Unit</th>
-                          <th style={{ padding: "6px", textAlign: "left" }}>Reference Range</th>
-                          <th style={{ padding: "6px", textAlign: "left" }}>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {result.reportFindings.map((row, rIdx) => {
-                          const st = (row.status || "UNKNOWN").toUpperCase();
-                          const stColor = st === "HIGH" ? "#DC2626" : st === "LOW" ? "#2563EB" : st === "NORMAL" ? "#16A34A" : "#64748B";
-                          return (
-                            <tr key={rIdx} style={{ borderTop: "1px solid #E2E8F0" }}>
-                              <td style={{ padding: "6px", fontWeight: "600", color: "#0F172A" }}>{row.test_name}</td>
-                              <td style={{ padding: "6px", color: "#334155" }}>{row.value}</td>
-                              <td style={{ padding: "6px", color: "#64748B" }}>{row.unit || "-"}</td>
-                              <td style={{ padding: "6px", color: "#64748B" }}>{row.reference_text || row.reference || "-"}</td>
-                              <td style={{ padding: "6px", fontWeight: "700", color: stColor }}>{st}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              <div className="rep-section">
-                <h4>2. RISK & SEVERITY ASSESSMENT</h4>
-                <div className="rep-severity-pill-row">
-                  <span>Severity Level: <strong>{postData.severity}</strong></span>
-                  <span>Risk Score: <strong>{riskScore}</strong></span>
-                  <span>Classification: <strong>{riskLabel}</strong></span>
-                </div>
-                <p className="rep-subtext">{postData.severity_description}</p>
-              </div>
-
-              <div className="rep-section">
-                <h4>3. CLINICAL RECOMMENDATIONS</h4>
-                <ol className="rep-recs-list">
-                  {postData.recommendations.map((rec, idx) => (
-                    <li key={idx}>{rec}</li>
-                  ))}
-                </ol>
-              </div>
-
-              <div className="rep-section">
-                <h4>4. RECOMMENDED TREATMENT & CURE PROTOCOL</h4>
-                <div style={{ marginTop: "8px", background: "#F8FAFC", padding: "12px", borderRadius: "6px", border: "1px solid #E2E8F0" }}>
-                  <div style={{ fontSize: "11px", fontWeight: "700", color: "#0284C7", marginBottom: "4px" }}>
-                    SPECIALIST DOCTOR CONSULTATION:
-                  </div>
-                  <p style={{ fontSize: "11px", color: "#334155", marginBottom: "10px", lineHeight: "1.4" }}>
-                    {getDoctorConsultationGuidance(postData.prediction, postData.modality)}
-                  </p>
-
-                  <div style={{ fontSize: "11px", fontWeight: "700", color: "#16A34A", marginBottom: "4px" }}>
-                    THERAPEUTIC TREATMENT & CURE MEASURES:
-                  </div>
-                  <ol className="rep-recs-list" style={{ marginBottom: "10px", paddingLeft: "16px" }}>
-                    {getTreatmentCureSteps(postData.prediction, postData.modality).map((step, idx) => (
-                      <li key={idx} style={{ fontSize: "11px", color: "#334155" }}>{step}</li>
-                    ))}
-                  </ol>
-
-                  <div style={{ fontSize: "11px", fontWeight: "700", color: "#D97706", marginBottom: "4px" }}>
-                    RED FLAGS & EMERGENCY ESCALATION:
-                  </div>
-                  <p style={{ fontSize: "11px", color: "#92400E", margin: 0, lineHeight: "1.4" }}>
-                    {getEmergencyRedFlags(postData.prediction, postData.modality)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="rep-disclaimer-box">
-                {postData.disclaimer}
-              </div>
-
-              <div className="rep-verified-seal-row">
-                <div className="rep-audit-seal">
-                  <span className="seal-check">✓</span>
-                  <div>
-                    <strong>MEDISCAN NEURAL VERIFICATION ENGINE</strong>
-                    <div className="seal-sub">Automated Radiological Triaging • Certified Decision Support</div>
-                  </div>
-                </div>
-              </div>
+              {isReportModality ? (
+                <LabReportPrint report={labReport} patientData={patientData} />
+              ) : (
+                <ScreeningReportPrint report={screeningReport} patientData={patientData} />
+              )}
             </div>
           </div>
         </div>

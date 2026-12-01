@@ -556,7 +556,9 @@ async def public_report_analyze(file: UploadFile = File(...)):
         return {
             "success": True,
             "reportFindings": res["findings"],
-            "reportSummary": res["summary"]
+            "reportSummary": res["summary"],
+            "reportInterpretation": res.get("interpretation"),
+            "reportMetadata": res.get("metadata"),
         }
     except Exception as e:
         logger.error(f"Public report analysis failure: {e}")
@@ -925,6 +927,7 @@ async def upload_patient_file(patient_id: str, file: UploadFile = File(...), ana
     gradcam_path = None
     report_findings = None
     report_summary = None
+    report_interpretation = None
     
     force_xray = (analysis_type == "Chest X-Ray")
     force_report = (analysis_type == "Medical Report")
@@ -1034,6 +1037,7 @@ async def upload_patient_file(patient_id: str, file: UploadFile = File(...), ana
             analysis_type = "Medical Report"
             report_findings = res["findings"]
             report_summary = res["summary"]
+            report_interpretation = res.get("interpretation")
         except Exception as e:
             logger.error(f"Forced report analysis failed: {e}")
             raise HTTPException(status_code=500, detail=f"Report analysis failed: {str(e)}")
@@ -1064,6 +1068,7 @@ async def upload_patient_file(patient_id: str, file: UploadFile = File(...), ana
                     res = report_analyzer_mod.analyze_report(contents, file.filename, file.content_type)
                     report_findings = res["findings"]
                     report_summary = res["summary"]
+                    report_interpretation = res.get("interpretation")
             except Exception as e:
                 logger.error(f"Image auto-route failure: {e}")
                 try:
@@ -1071,6 +1076,7 @@ async def upload_patient_file(patient_id: str, file: UploadFile = File(...), ana
                     res = report_analyzer_mod.analyze_report(contents, file.filename, file.content_type)
                     report_findings = res["findings"]
                     report_summary = res["summary"]
+                    report_interpretation = res.get("interpretation")
                 except Exception as ocr_err:
                     raise HTTPException(status_code=500, detail=f"Failed to process uploaded file: {ocr_err}")
         else:
@@ -1079,6 +1085,7 @@ async def upload_patient_file(patient_id: str, file: UploadFile = File(...), ana
                 res = report_analyzer_mod.analyze_report(contents, file.filename, file.content_type)
                 report_findings = res["findings"]
                 report_summary = res["summary"]
+                report_interpretation = res.get("interpretation")
             except Exception as e:
                 logger.error(f"PDF report analysis failure: {e}")
                 raise HTTPException(status_code=500, detail=f"Failed to process PDF report: {str(e)}")
@@ -1093,7 +1100,8 @@ async def upload_patient_file(patient_id: str, file: UploadFile = File(...), ana
         confidence=confidence,
         gradcam_path=gradcam_path,
         report_findings=report_findings,
-        report_summary=report_summary
+        report_summary=report_summary,
+        report_interpretation=report_interpretation
     )
     
     post_analysis_data = None
@@ -1120,6 +1128,7 @@ async def upload_patient_file(patient_id: str, file: UploadFile = File(...), ana
         "gradcamPath": gradcam_path,
         "reportFindings": report_findings,
         "reportSummary": report_summary,
+        "reportInterpretation": report_interpretation,
         "filePath": web_file_path,
         "post_analysis": post_analysis_data
     }

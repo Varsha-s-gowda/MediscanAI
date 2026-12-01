@@ -20,7 +20,7 @@ from constants import (
     TUBERCULOSIS_STRONG_THRESHOLD,
 )
 from config import MODEL_PATH, CONFIDENCE_THRESHOLD, GEMINI_API_KEY, OPENROUTER_API_KEY, HF_API_KEY, DISABLE_GRADCAM, FORCE_LOCAL_INFERENCE
-from gradcam import GradCAM, overlay_heatmap, MIN_EXPLANATION_CONFIDENCE
+from gradcam import GradCAM, overlay_heatmap, compute_lung_field_mask
 from logger import get_logger
 
 logger = get_logger("predict")
@@ -220,13 +220,9 @@ class InferenceEngine:
         """
         Class-aware Grad-CAM generation for the reported prediction.
 
-        A heatmap is produced only when all of the following hold:
-
-        * the prediction came from the local model (an external API's decision
-          cannot be explained by a local saliency map);
-        * the reported class is abnormal (a NORMAL result has no lesion to
-          localise);
-        * the prediction confidence reaches ``MIN_EXPLANATION_CONFIDENCE``.
+        A heatmap is produced for every valid prediction, including NORMAL
+        results. For a normal result the map shows the evidence supporting the
+        normal finding rather than a lesion.
 
         ``input_tensor`` should be the exact tensor used for inference so the
         explanation describes the same forward pass. When omitted, the image is
@@ -247,39 +243,9 @@ class InferenceEngine:
                     "Grad-CAM is disabled in the server configuration, so no spatial explanation is available.",
                 )
 
-            if source != "local":
-                return self._empty_gradcam_metadata(
-                    "not_applicable_api",
-                    "No Grad-CAM for an API-based prediction",
-                    "This prediction was produced by an external vision API. A local Grad-CAM map would explain a "
-                    "different model's features, not the API model's decision, so no heatmap is shown.",
-                )
-
-            norm_disease_name = self._normalize_class_name(disease_name)
-            if norm_disease_name.startswith("normal"):
-                if confidence_value is not None and confidence_value < MIN_EXPLANATION_CONFIDENCE:
-                    return self._empty_gradcam_metadata(
-                        "withheld_low_confidence_normal",
-                        "No Grad-CAM: NORMAL prediction is low-confidence",
-                        f"The model classified this image as NORMAL with {confidence_value:.1f}% confidence, below the "
-                        f"{MIN_EXPLANATION_CONFIDENCE:.0f}% threshold required for a reliable spatial explanation. "
-                        "The result is inconclusive; clinical correlation is recommended.",
-                    )
-                return self._empty_gradcam_metadata(
-                    "not_applicable_normal",
-                    "No Grad-CAM heatmap for a NORMAL prediction",
-                    "The model classified this image as NORMAL. A disease-localisation heatmap is intentionally not "
-                    "shown because there is no predicted abnormality to localise.",
-                )
-
-            if confidence_value is not None and confidence_value < MIN_EXPLANATION_CONFIDENCE:
-                return self._empty_gradcam_metadata(
-                    "withheld_low_confidence",
-                    "Grad-CAM withheld: prediction confidence below explanation threshold",
-                    f"The model predicted '{disease_name}' with {confidence_value:.1f}% confidence, below the "
-                    f"{MIN_EXPLANATION_CONFIDENCE:.0f}% threshold required for a reliable spatial explanation. "
-                    "The finding is inconclusive; interpret with caution.",
-                )
+            # Every valid prediction gets a spatial explanation, including
+            # NORMAL results. For a normal prediction the map shows the regions
+            # that support the normal finding.
 
             if self.model is None:
                 self._load_local_model()
@@ -323,6 +289,21 @@ class InferenceEngine:
 
             heatmap = self.grad_cam.generate_heatmap(tensor, class_idx)
 
+            # Chest radiographs: the network can latch onto extra-pulmonary
+            # shortcuts (shoulders, arms, table edges, patient markers). Since a
+            # chest study is only clinically meaningful inside the lungs, the
+            # activation map is constrained to the pulmonary fields.
+            lung_mask_applied = False
+            if heatmap is not None:
+                try:
+                    lung_mask = compute_lung_field_mask(image, size=heatmap.shape)
+                    masked = heatmap * lung_mask
+                    if float(masked.max()) > 1e-8:
+                        heatmap = masked
+                        lung_mask_applied = True
+                except Exception as mask_error:
+                    logger.warning(f"Lung-field mask could not be applied: {mask_error}")
+
             # An all-zero map carries no spatial information; do not present it
             # as an explanation.
             if heatmap is None or float(heatmap.max()) <= 1e-8:
@@ -342,17 +323,38 @@ class InferenceEngine:
                 )
 
             gradcam_confidence = round(confidence_value, 1) if confidence_value is not None else None
+            is_normal = norm_disease.startswith("normal")
+            if is_normal:
+                label = "Grad-CAM: regions supporting the NORMAL prediction"
+                explanation = (
+                    "The heatmap highlights the regions of this image that most influenced the model's "
+                    "NORMAL prediction"
+                    + (f" (confidence {gradcam_confidence:.1f}%)." if gradcam_confidence is not None else ".")
+                )
+            else:
+                label = f"Grad-CAM: regions contributing to '{disease_name}'"
+                explanation = (
+                    f"The heatmap highlights the regions of this image that most influenced the model's "
+                    f"'{disease_name}' prediction"
+                    + (f" (confidence {gradcam_confidence:.1f}%)." if gradcam_confidence is not None else ".")
+                )
+            if source != "local":
+                explanation += (
+                    " The map is generated by the local reference model; it visualises that model's "
+                    "attention for the reported class."
+                )
+            if lung_mask_applied:
+                explanation += (
+                    " Because this is a chest radiograph, the map is constrained to the lung fields so it "
+                    "reports the pulmonary evidence behind the prediction."
+                )
             return {
                 "heatmap": overlay_b64,
                 "heatmap_only": heatmap_b64,
                 "gradcam_available": True,
                 "gradcam_status": "generated",
-                "gradcam_label": f"Grad-CAM: regions contributing to '{disease_name}'",
-                "gradcam_explanation": (
-                    f"The heatmap highlights the regions of this image that most influenced the model's "
-                    f"'{disease_name}' prediction"
-                    + (f" (confidence {gradcam_confidence:.1f}%)." if gradcam_confidence is not None else ".")
-                ),
+                "gradcam_label": label,
+                "gradcam_explanation": explanation,
                 "gradcam_class": disease_name,
                 "gradcam_confidence": gradcam_confidence,
             }

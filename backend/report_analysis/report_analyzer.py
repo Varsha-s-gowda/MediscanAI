@@ -2,6 +2,7 @@ from report_analysis.ocr_engine import ReportTextExtractor
 from report_analysis.text_cleaner import clean_extracted_text
 from report_analysis.medical_extractor import extract_medical_data
 from report_analysis.report_summary import analyze_and_compare, generate_findings_summary
+from report_analysis.lab_interpreter import interpret_findings
 from typing import Dict, Any
 
 class MedicalReportAnalyzer:
@@ -25,18 +26,24 @@ class MedicalReportAnalyzer:
         
         # 5. Textual summary
         summary = generate_findings_summary(analyzed_findings)
-        
+
+        metadata = {
+            "patient_name": ocr_result.get("patient_name"),
+            "age": ocr_result.get("age"),
+            "gender": ocr_result.get("gender"),
+            "hospital": ocr_result.get("hospital"),
+            "date": ocr_result.get("date"),
+            "report_number": ocr_result.get("report_number")
+        }
+
+        # 6. Plain-language laboratory interpretation (separate pipeline)
+        interpretation = interpret_findings(analyzed_findings, metadata)
+
         return {
-            "metadata": {
-                "patient_name": ocr_result.get("patient_name"),
-                "age": ocr_result.get("age"),
-                "gender": ocr_result.get("gender"),
-                "hospital": ocr_result.get("hospital"),
-                "date": ocr_result.get("date"),
-                "report_number": ocr_result.get("report_number")
-            },
+            "metadata": metadata,
             "raw_text": raw_text,
             "cleaned_text": cleaned_text,
             "findings": analyzed_findings,
-            "summary": summary
+            "summary": summary,
+            "interpretation": interpretation
         }
