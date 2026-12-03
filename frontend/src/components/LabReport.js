@@ -2,9 +2,7 @@ import React from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  ClipboardCheck,
   FileText,
-  Info,
   ListChecks,
   Microscope,
   ShieldAlert,
@@ -401,7 +399,6 @@ export function LabReport({ report }) {
   const abnormalRows = report.rows.filter(
     (row) => row.status === "HIGH" || row.status === "LOW"
   );
-  const verification = report.verification || {};
   const final = report.finalInterpretation || {};
 
   return (
@@ -687,75 +684,6 @@ export function LabReport({ report }) {
         </p>
       </section>
 
-      {/* 6. OCR Accuracy & Validation */}
-      <section className="lab-card" id="section-lab-validation">
-        <header className="lab-card-head">
-          <span className="lab-icon-badge violet">
-            <ClipboardCheck size={18} />
-          </span>
-          <div>
-            <h3>OCR Accuracy &amp; Validation</h3>
-            <p>
-              Values are shown as read from the document. Uncertain values are flagged instead
-              of being silently changed.
-            </p>
-          </div>
-        </header>
-
-        <div className="lab-validation-stats">
-          <div>
-            <strong>{verification.total}</strong>
-            <span>Total extracted</span>
-          </div>
-          <div className="ok">
-            <strong>{verification.verified_count}</strong>
-            <span>Checked</span>
-          </div>
-          <div className={verification.needs_verification_count > 0 ? "warn" : "ok"}>
-            <strong>{verification.needs_verification_count}</strong>
-            <span>Require verification</span>
-          </div>
-        </div>
-
-        {verification.items.length === 0 ? (
-          <div className="lab-notice success">
-            <CheckCircle2 size={16} />
-            <p>
-              No unit, value or reference-range inconsistencies were flagged for the extracted
-              parameters. The original laboratory report should still be treated as the source
-              of truth.
-            </p>
-          </div>
-        ) : (
-          <div className="lab-verify-list">
-            {verification.items.map((item) => (
-              <article className="lab-verify-item" key={`${item.displayName}-verify`}>
-                <header>
-                  <strong>{item.displayName}</strong>
-                  <span>{item.valueText}</span>
-                  <StatusBadge status={item.status} />
-                </header>
-                <ul>
-                  {item.notes.map((note) => (
-                    <li key={note}>{note}</li>
-                  ))}
-                </ul>
-              </article>
-            ))}
-          </div>
-        )}
-
-        <div className="lab-notice">
-          <Info size={16} />
-          <p>
-            The extractor preserves the original test names, units and reference ranges. It
-            never invents a missing range and never overwrites a measured value. Where the
-            unit or range is unclear, the value is marked for manual review rather than being
-            interpreted.
-          </p>
-        </div>
-      </section>
-
       {/* 7. Final Clinical Interpretation */}
       <section className="lab-card lab-final-card" id="section-lab-final">
         <header className="lab-card-head">
@@ -819,7 +747,6 @@ export function LabReport({ report }) {
 export function LabReportPrint({ report, patientData }) {
   if (!report) return null;
   const final = report.finalInterpretation || {};
-  const verification = report.verification || {};
   const patientName =
     patientData?.name || report.metadata?.patient_name || "Anonymous Patient";
 
@@ -930,27 +857,6 @@ export function LabReportPrint({ report, patientData }) {
       </div>
 
       <div className="rep-section">
-        <h4>OCR ACCURACY &amp; VALIDATION</h4>
-        <div className="rep-lab-validation-row">
-          <span>Total extracted: <strong>{verification.total}</strong></span>
-          <span>Checked: <strong>{verification.verified_count}</strong></span>
-          <span>Require verification: <strong>{verification.needs_verification_count}</strong></span>
-        </div>
-        {verification.items.length > 0 ? (
-          verification.items.map((item) => (
-            <p className="rep-subtext" key={`print-verify-${item.displayName}`}>
-              <strong>{item.displayName}</strong> ({item.valueText}): {item.notes.join(" ")}
-            </p>
-          ))
-        ) : (
-          <p className="rep-subtext">
-            No unit, value or reference-range inconsistencies were flagged. The original
-            laboratory report remains the source of truth.
-          </p>
-        )}
-      </div>
-
-      <div className="rep-section">
         <h4>FINAL CLINICAL INTERPRETATION</h4>
         {final.prompt_attention && (
           <p className="rep-lab-prompt">
@@ -1031,14 +937,6 @@ export function labReportToText(report) {
   lines.push("");
   lines.push("RECOMMENDATIONS & NEXT STEPS");
   report.recommendations.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
-  lines.push("");
-  lines.push("OCR ACCURACY & VALIDATION");
-  lines.push(
-    `Total: ${report.verification.total} | Checked: ${report.verification.verified_count} | Require verification: ${report.verification.needs_verification_count}`
-  );
-  report.verification.items.forEach((item) => {
-    lines.push(`- ${item.displayName} (${item.valueText}): ${item.notes.join(" ")}`);
-  });
   lines.push("");
   lines.push("FINAL CLINICAL INTERPRETATION");
   const final = report.finalInterpretation || {};

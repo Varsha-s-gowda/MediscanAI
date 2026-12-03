@@ -196,7 +196,7 @@ describe("laboratory report model", () => {
     expect(model.overallStatus).not.toBe("Normal");
   });
 
-  test("renders all seven laboratory sections", () => {
+  test("renders all laboratory sections", () => {
     const model = buildLabReportModel({ result: makeResult() });
     render(<LabReport report={model} />);
 
@@ -207,8 +207,8 @@ describe("laboratory report model", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Normal Parameters")).toBeInTheDocument();
     expect(screen.getByText("Recommendations & Next Steps")).toBeInTheDocument();
-    expect(screen.getByText("OCR Accuracy & Validation")).toBeInTheDocument();
     expect(screen.getByText("Final Clinical Interpretation")).toBeInTheDocument();
+    expect(screen.queryByText("OCR Accuracy & Validation")).not.toBeInTheDocument();
 
     expect(screen.getAllByText(/A\. What is the problem\?/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Possible reasons/).length).toBeGreaterThan(0);
@@ -232,7 +232,7 @@ describe("laboratory report model", () => {
     expect(text).toContain("Overall status: Multiple Abnormal Values");
     expect(text).toContain("DETAILED BLOOD TEST ANALYSIS");
     expect(text).toContain("Hemoglobin: 9.8 g/dL");
-    expect(text).toContain("OCR ACCURACY & VALIDATION");
+    expect(text).not.toContain("OCR ACCURACY & VALIDATION");
     expect(text).toContain("DISCLAIMER");
   });
 

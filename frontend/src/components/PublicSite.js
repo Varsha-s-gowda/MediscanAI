@@ -408,19 +408,19 @@ export function PublicHome({ onNavigate, onLogin, onRegister }) {
       <section className="ms-section ms-tech-strip">
         <div className="ms-tech-copy">
           <span className="ms-eyebrow"><span className="ms-dot" /> ABOUT THE TECHNOLOGY</span>
-          <h2>Deep learning, computer vision and OCR working together</h2>
+          <h2>Deep learning and OCR working together</h2>
           <p>
-            MediScan AI combines deep learning image classifiers, computer vision preprocessing,
-            OCR and NLP for laboratory documents, explainable AI heatmaps and medical image
-            processing. The platform presents the result of these existing pipelines — it does
-            not replace clinical judgement.
+            MediScan AI combines deep learning image classifiers, OCR and NLP for laboratory
+            documents, explainable AI heatmaps and medical image processing. The platform
+            presents the result of these existing pipelines — it does not replace clinical
+            judgement.
           </p>
           <button type="button" className="ms-btn-secondary" onClick={() => onNavigate("about")}>
             Learn more about the platform <ArrowRight size={16} />
           </button>
         </div>
         <div className="ms-tech-chips">
-          {["Deep Learning", "Computer Vision", "OCR & NLP", "Explainable AI", "Medical Image Processing"].map((chip) => (
+          {["Deep Learning", "OCR & NLP", "Explainable AI", "Medical Image Processing"].map((chip) => (
             <span key={chip} className="ms-tech-chip"><Cpu size={14} /> {chip}</span>
           ))}
         </div>

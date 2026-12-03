@@ -381,10 +381,6 @@ export function buildReportModel({
     ? `${modelName} returned "${prediction}" as its highest-probability class for this ${profile.scanCategory.toLowerCase()}.`
     : `Optical character recognition processed the uploaded document and extracted ${Array.isArray(result?.reportFindings) ? result.reportFindings.length : 0} measurement row(s).`;
 
-  const explanation = isImaging
-    ? `The model selects one class from the categories it was trained on. The confidence value describes how strongly the network favoured this class, not how severe the condition is or how certain a clinical diagnosis would be.`
-    : "Values in the extracted table are transcribed from the uploaded document. The report module does not interpret them as a diagnosis.";
-
   const predictionIndicates = isImaging
     ? `For this ${profile.scanCategory}, the model ranked "${prediction}" first${
         confidencePct !== null ? ` with ${confidencePct}% confidence` : ""
@@ -424,7 +420,6 @@ export function buildReportModel({
     overview,
     detectedPattern,
     abnormalityText,
-    explanation,
     predictionIndicates,
     limitations,
     followUp,
@@ -727,11 +722,6 @@ export function ScreeningReport({ report }) {
               <span className="sr-finding-note">{report.abnormalityText}</span>
             </span>
           </div>
-
-          <div className="sr-finding-row">
-            <span className="sr-finding-key">Explanation of the prediction</span>
-            <span className="sr-finding-val">{report.explanation}</span>
-          </div>
         </div>
 
         {report.isImaging ? (
@@ -911,7 +901,6 @@ export function ScreeningReportPrint({ report, patientData }) {
           <PrintRow label="Abnormality status">
             {status.label} — {report.abnormalityText}
           </PrintRow>
-          <PrintRow label="Explanation">{report.explanation}</PrintRow>
         </div>
 
         {report.isImaging && report.topOutputs.length > 0 && (
